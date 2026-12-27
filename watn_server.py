@@ -111,10 +111,12 @@ def refusal(wid, callsign):
     positions, home_only = RATINGS.get(rating, RATINGS["S1"])
     parts = callsign.split("_")
     airport, position = parts[0], parts[-1]
-    at_airport = airport in HOME if home_only else len(airport) == 4 and airport.startswith("EG")
+    at_airport = airport in HOME if home_only else len(airport) == 4
+    if airport[:2] not in ("EG", "EI"):
+        return "At the moment you can only control airports in the UK and Ireland."
     if len(parts) > 1 and position in positions and at_airport:
         return None
-    where = ", ".join(sorted(HOME)) if home_only else "UK airports"
+    where = ", ".join(sorted(HOME)) if home_only else "UK and Irish airports"
     return f"Your rating is {rating}: you can open {', '.join(sorted(positions))} at {where}."
 
 
