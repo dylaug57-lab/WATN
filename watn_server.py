@@ -1,5 +1,5 @@
 """WATN relay server. Passes messages between pilots and controllers."""
-import asyncio, json, os
+import asyncio, json, os, re, urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 from websockets.asyncio.server import serve, broadcast
@@ -21,7 +21,14 @@ KEY = os.environ.get("WATN_KEY", "")  # password needed to connect
 HERE = Path(__file__).parent
 
 
-def web(connection, request):
+def fetch_metar(code):
+    req = urllib.request.Request("https://aviationweather.gov/api/data/metar?ids=" + code,
+                                 headers={"User-Agent": "WATN"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return r.read().decode(errors="replace").strip()
+
+
+async def web(connection, request):
     """Serve the radar and scope pages, and check the password on app connections."""
     url = urlsplit(request.path)
     if request.headers.get("Upgrade", "").lower() == "websocket":
@@ -29,6 +36,15 @@ def web(connection, request):
             return connection.respond(403, "Wrong or missing key\n")
         return None
     name = url.path.strip("/") or "radar.html"
+    if name == "metar":
+        query = parse_qs(url.query)
+        code = query.get("ids", [""])[0].upper()
+        if (KEY and query.get("key") != [KEY]) or not re.fullmatch("[A-Z0-9]{4}", code):
+            return connection.respond(403, "Not allowed\n")
+        try:
+            return connection.respond(200, await asyncio.to_thread(fetch_metar, code))
+        except Exception:
+            return connection.respond(502, "Weather service unavailable\n")
     if name not in ("radar.html", "scope.html") or not (HERE / name).is_file():
         return connection.respond(404, "Not found\n")
     response = connection.respond(200, (HERE / name).read_text(encoding="utf-8"))

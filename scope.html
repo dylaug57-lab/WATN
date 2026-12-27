@@ -14,6 +14,9 @@ input,select,button{background:#000;color:inherit;border:1px solid #1f4a4f;paddi
 .leaflet-tooltip.tag::before{display:none}
 .leaflet-tooltip.twy{background:none;border:0;box-shadow:none;color:#e8e840;padding:0}
 .leaflet-tooltip.twy::before{display:none}
+.leaflet-tile{filter:grayscale(1) invert(1) brightness(.6) contrast(1.2)}
+.leaflet-tooltip.wp{background:none;border:0;box-shadow:none;color:#ddd;font:10px Consolas,monospace;padding:0}
+.leaflet-tooltip.wp::before{display:none}
 </style>
 <header>
 <input id="server" value="ws://localhost:8765" size="20">
@@ -25,6 +28,9 @@ input,select,button{background:#000;color:inherit;border:1px solid #1f4a4f;paddi
 <button id="load">Load airport</button>
 <button id="ptt">Hold to talk (Right Ctrl)</button>
 </header>
+<header><label><input type="checkbox" id="nav"> Radar data (waypoints and airports)</label>
+<input id="fixes" type="file" title="Optional: newer earth_fix.dat file">
+<input id="wx" placeholder="METAR: EGCC" size="12"><button id="getwx">Get METAR</button> <b id="metar"></b></header>
 <div id="map"></div>
 <div id="log"></div>
 <input id="text" placeholder="Message on your frequency, or click an aircraft for a private one">
@@ -33,6 +39,7 @@ input,select,button{background:#000;color:inherit;border:1px solid #1f4a4f;paddi
 const $ = id => document.getElementById(id);
 const map = L.map("map").setView([53.354, -2.275], 14);
 map.attributionControl.addAttribution("Airport data &copy; OpenStreetMap contributors");
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 19}).addTo(map);
 const airport = L.layerGroup().addTo(map), traffic = L.layerGroup().addTo(map);
 let ws, freq;
 function log(t) { $("log").textContent += t + "\n"; $("log").scrollTop = 1e9; }
@@ -88,6 +95,90 @@ function show(list) {
 
 if (location.protocol === "https:")
   $("server").value = "wss://" + location.host + "/" + location.search;
+const navLayer = L.layerGroup().addTo(map), navPane = map.createPane("nav"), dots = L.canvas({pane: "nav"});
+navPane.style.zIndex = 350;
+navPane.style.pointerEvents = "none";  // keeps aircraft clickable
+let points = [], navLoaded = false;
+function csv(text) {
+  const rows = text.trim().split("\n").map(line =>
+    (line.match(/("([^"]|"")*"|[^,]*)(,|$)/g) || []).map(v => v.replace(/,$/, "").replace(/^"|"$/g, "")));
+  const head = rows.shift();
+  return rows.map(r => Object.fromEntries(head.map((h, i) => [h, r[i]])));
+}
+async function get(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(r.status);
+  return r.text();
+}
+async function loadNav() {
+  if (navLoaded) return draw();
+  navLoaded = true;
+  log("Loading waypoints and airports...");
+  const base = "https://davidmegginson.github.io/ourairports-data/";
+  const min = {large_airport: 5, medium_airport: 7, small_airport: 10};
+  const jobs = [
+    get(base + "airports.csv").then(t => csv(t).forEach(a => {
+      if (min[a.type]) points.push([+a.latitude_deg, +a.longitude_deg, a.icao_code || a.ident, min[a.type], "#6cf"]);
+    })),
+    get(base + "navaids.csv").then(t => csv(t).forEach(n =>
+      points.push([+n.latitude_deg, +n.longitude_deg, n.ident, 8, "#fa0"]))),
+    get("https://raw.githubusercontent.com/euvl/aviation-waypoints/master/waypoints.json").then(t =>
+      JSON.parse(t).forEach(w => {
+        if (w.type === "WYP" && w.coords) points.push([w.coords[1], w.coords[0], w.name, 8, "#fff"]);
+      }))];
+  const failed = (await Promise.allSettled(jobs)).filter(j => j.status === "rejected").length;
+  log(failed ? failed + " data source(s) failed to load." : "Radar data loaded.");
+  draw();
+}
+function draw() {
+  navLayer.clearLayers();
+  if (!$("nav").checked) return;
+  const zoom = map.getZoom(), area = map.getBounds();
+  let count = 0;
+  for (const [lat, lon, name, from, color] of points) {
+    if (zoom < from || !area.contains([lat, lon])) continue;
+    L.circleMarker([lat, lon], {radius: 2, color, renderer: dots, interactive: false})
+      .bindTooltip(textEl(name), {permanent: true, direction: "bottom", className: "wp"}).addTo(navLayer);
+    if (++count === 600) break;
+  }
+}
+map.on("moveend", draw);
+$("nav").onchange = () => $("nav").checked ? loadNav() : draw();
+$("fac").onchange = () => {
+  $("nav").checked = ["Approach/Departure", "Center"].includes($("fac").value);
+  $("nav").onchange();
+  if ($("fac").value === "Center") map.setZoom(8);
+  if ($("fac").value === "Approach/Departure") map.setZoom(10);
+};
+$("fixes").onchange = async () => {
+  const before = points.length;
+  for (const line of (await $("fixes").files[0].text()).split("\n")) {
+    const [lat, lon, name] = line.trim().split(/\s+/);
+    if (name && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) points.push([+lat, +lon, name, 8, "#fff"]);
+  }
+  log(`Added ${points.length - before} waypoints from your file.`);
+  draw();
+};
+async function metar() {
+  const code = $("wx").value.trim().toUpperCase();
+  if (!/^[A-Z0-9]{4}$/.test(code)) return;
+  try {
+    const key = new URLSearchParams(location.search).get("key") || "";
+    const raw = await get(`/metar?ids=${code}&key=${encodeURIComponent(key)}`);
+    const wind = raw.match(/\b(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?(KT|MPS)\b/);
+    const q = raw.match(/\bQ(\d{4})\b/), alt = raw.match(/\bA(\d{4})\b/);
+    const qnh = q ? +q[1] : alt ? Math.round(alt[1] / 100 * 33.8639) : "?";
+    const text = !raw ? "no report" : "wind " + (wind ?
+      `${wind[1] === "VRB" ? "variable" : wind[1] + "\u00b0"} at ${+wind[2]}${wind[3] ? " gusting " + +wind[3] : ""} ${wind[4]}`
+      : "?") + `, QNH ${qnh}`;
+    $("metar").textContent = `${code}: ${text}`;
+    $("metar").title = raw;
+    log(raw || "No METAR for " + code);
+  } catch (e) { $("metar").textContent = "METAR unavailable"; }
+}
+$("getwx").onclick = metar;
+setInterval(metar, 300000);
+
 $("go").onclick = () => {
   freq = Math.round(parseFloat($("freq").value) * 1000) / 1000;
   if (!$("call").value.trim() || !freq) return log("Enter a callsign and frequency.");
