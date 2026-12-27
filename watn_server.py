@@ -87,13 +87,21 @@ async def handler(ws):
         async for raw in ws:
             if isinstance(raw, bytes):  # voice, sent on COM1 or the controller's frequency
                 if me["role"] != "radar" and me["freqs"] and len(raw) <= 3200:
-                    broadcast([w for w, c in clients.items() if w is not ws and me["freqs"][0] in c["freqs"]],
+                    broadcast([w for w, c in clients.items() if w is not ws and (c["role"] == "atc"
+                               if me.get("intercom") else me["freqs"][0] in c["freqs"])],
                               call.ljust(12).encode("ascii", "replace")[:12] + raw)
                 continue
             m = json.loads(raw)
             if m["type"] == "position":
                 me.update(pos=m.get("pos"), modec=m.get("modec"), ident=m.get("ident"))
                 me["freqs"] = [round(float(f), 3) for f in m["freqs"]]
+            elif m["type"] == "intercom" and me["role"] == "atc":
+                me["intercom"] = bool(m.get("on"))
+            elif m["type"] == "atis" and me["role"] == "atc":
+                me.update(atis=str(m["text"])[:800], atis_freq=round(float(m["freq"]), 3))
+            elif m["type"] == "atc" and me["role"] == "atc":
+                broadcast([w for w, c in clients.items() if w is not ws and c["role"] == "atc"
+                           and m.get("to") in (None, c["callsign"])], json.dumps({**m, "from": call}))
             elif m["type"] == "plan":
                 me["plan"] = m["plan"]
             elif m["type"] == "chat":
@@ -119,6 +127,16 @@ async def traffic():
         out = json.dumps({"type": "traffic", "list": [
             {k: c.get(k) for k in keys} for c in clients.values() if c["role"] == "pilot"]})
         broadcast([w for w, c in clients.items() if c["role"] in ("radar", "atc", "pilot")], out)
+        for station in [c for c in clients.values() if c.get("atis")]:
+            for w, c in list(clients.items()):
+                heard = c.setdefault("heard", {})
+                if c["role"] != "pilot":
+                    continue
+                if station["atis_freq"] not in c["freqs"]:
+                    heard.pop(station["callsign"], None)  # read again after retuning
+                elif heard.get(station["callsign"]) != station["atis"]:
+                    heard[station["callsign"]] = station["atis"]
+                    broadcast([w], json.dumps({"type": "atis", "text": station["atis"]}))
         await asyncio.sleep(0.25)
 
 

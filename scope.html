@@ -350,3 +350,132 @@ $("text").onkeydown = e => {
   e.target.value = "";
 };
 </script>
+<style>
+#strips{display:none;position:fixed;left:50px;top:100px;bottom:170px;width:210px;overflow:auto;z-index:1000;background:#0d2427ee;padding:6px}
+.bay{border:1px dashed #2f8f88;min-height:34px;margin-bottom:6px;padding:4px}
+.strip{background:#d8eeee;color:#000;margin:3px 0;padding:4px;cursor:grab}
+</style>
+<div id="strips"></div>
+<script>
+const bays = ["Waiting", "Cleared", "Taxiing", "Airborne"], placed = {}, squawks = {}, trails = {};
+const extras = L.layerGroup().addTo(map);
+let known = null, measure = null, dragging = false;
+for (const [id, text] of [["b_strips", "Strips"], ["b_measure", "Measure"], ["b_hand", "Hand off selected"],
+    ["b_sqk", "Give squawk"]]) {
+  const b = document.createElement("button"); b.id = id; b.textContent = text; $("ptt").after(b);
+}
+$("ptt").parentElement.insertAdjacentHTML("beforeend",
+  ' <label><input type="checkbox" id="inter"> Controllers only</label> <input id="atisfreq" size="10" placeholder="ATIS freq">');
+const send = m => ws && ws.readyState === 1 && ws.send(JSON.stringify(m));
+const atc = m => send({type: "atc", ...m});
+function beep() {
+  if (!audio) return;
+  const o = audio.createOscillator(); o.frequency.value = 880; o.connect(audio.destination);
+  o.start(); o.stop(audio.currentTime + 0.15);
+}
+$("inter").onchange = () => send({type: "intercom", on: $("inter").checked});
+const chat = $("text").onkeydown;
+$("text").onkeydown = e => {
+  const v = e.target.value.trim();
+  if (!$("inter").checked || v.startsWith(".msg")) return chat(e);
+  if (e.key === "Enter" && v) { atc({kind: "chat", text: v}); log("You (controllers): " + v); e.target.value = ""; }
+};
+function strips() {
+  if (dragging) return;
+  $("strips").replaceChildren(...bays.map(bay => {
+    const box = document.createElement("div"); box.className = "bay"; box.textContent = bay;
+    box.ondragover = e => e.preventDefault();
+    box.ondrop = e => {
+      const call = e.dataTransfer.getData("text"); dragging = false;
+      placed[call] = bay; atc({kind: "strip", call, bay}); strips();
+    };
+    for (const a of latest.filter(x => (placed[x.callsign] || "Waiting") === bay)) {
+      const s = textEl(""), plan = a.plan || {};
+      s.className = "strip"; s.style.display = "block"; s.draggable = true;
+      s.textContent = `${a.callsign} ${a.aircraft || ""} ${plan.departure || "?"}-${plan.arrival || "?"}`;
+      s.ondragstart = e => { dragging = true; e.dataTransfer.setData("text", a.callsign); };
+      s.ondragend = () => { dragging = false; };
+      s.onclick = () => { selected = a.callsign; card(); };
+      box.append(s);
+    }
+    return box;
+  }));
+}
+$("b_strips").onclick = () => { $("strips").style.display = $("strips").style.display === "block" ? "none" : "block"; strips(); };
+$("b_hand").onclick = () => {
+  if (!selected) return log("Click an aircraft first.");
+  const to = (prompt(`Hand ${selected} to which controller?`) || "").trim().toUpperCase();
+  if (to) { atc({kind: "handoff", to, call: selected}); log(`Offered ${selected} to ${to}.`); }
+};
+$("b_sqk").onclick = () => {
+  if (!selected) return log("Click an aircraft first.");
+  const code = prompt("Squawk code", String(Math.floor(Math.random() * 3000) + 1000).replace(/[89]/g, "1"));
+  if (!/^[0-7]{4}$/.test(code || "")) return;
+  squawks[selected] = code; atc({kind: "squawk", call: selected, code});
+  sendText(`Squawk ${code}`, selected); log(`${selected} told to squawk ${code}.`);
+};
+$("b_measure").onclick = () => { measure = []; log("Click two points on the map."); };
+map.on("click", e => {
+  if (!measure) return;
+  measure.push(e.latlng);
+  if (measure.length < 2) return;
+  const [a, b] = measure, r = Math.PI / 180, dl = (b.lng - a.lng) * r;
+  const brg = (Math.atan2(Math.sin(dl) * Math.cos(b.lat * r), Math.cos(a.lat * r) * Math.sin(b.lat * r) -
+    Math.sin(a.lat * r) * Math.cos(b.lat * r) * Math.cos(dl)) / r + 360) % 360;
+  log(`Distance ${(map.distance(a, b) / 1852).toFixed(1)} nm, bearing ${Math.round(brg)}\u00b0 true`);
+  measure = null;
+});
+const baseShow = show;
+show = list => {
+  baseShow(list);
+  extras.clearLayers();
+  const air = list.filter(a => a.pos && a.pos.lat != null);
+  for (const a of air) {
+    const p = a.pos, here = [p.lat, p.lon], t = trails[a.callsign] ||= {pts: [], at: 0};
+    if (Date.now() - t.at > 4000) { t.pts.push(here); t.pts = t.pts.slice(-30); t.at = Date.now(); }
+    for (const pt of t.pts) L.circleMarker(pt, {radius: 1, color: "#587", interactive: false}).addTo(extras);
+    const d = (p.gs || 0) / 3600;  // degrees of latitude flown in one minute
+    if (d > 0.005) L.polyline([here, [p.lat + d * Math.cos(p.hdg), p.lon + d * Math.sin(p.hdg) / Math.cos(p.lat * Math.PI / 180)]],
+      {color: "#6f9", weight: 1, interactive: false}).addTo(extras);
+    const close = !p.ground && air.some(b => b !== a && !b.pos.ground &&
+      map.distance(here, [b.pos.lat, b.pos.lon]) < 5556 && Math.abs(p.alt - b.pos.alt) < 1000);
+    const want = squawks[a.callsign];
+    const got = p.sqk == null ? null : Math.round(p.sqk).toString(16).padStart(4, "0");
+    const warn = [close && "CONFLICT", want && got && got !== want && `SQUAWK ${got}, NOT ${want}`].filter(Boolean);
+    if (warn.length) L.circleMarker(here, {radius: 14, color: "#f33", interactive: false})
+      .bindTooltip(textEl(warn.join(" ")), {permanent: true, direction: "bottom", className: "twy"}).addTo(extras);
+  }
+  const mine = list.filter(a => a.freqs[0] === freq).map(a => a.callsign);
+  if (known && mine.some(c => !known.includes(c))) beep();
+  known = mine;
+  strips();
+};
+const baseConnect = connect;
+connect = () => {
+  baseConnect();
+  const base = ws.onmessage, open = ws.onopen;
+  ws.onopen = () => { open(); setTimeout(() => $("inter").onchange(), 500); };
+  ws.onmessage = e => {
+    base(e);
+    if (typeof e.data !== "string") return;
+    const m = JSON.parse(e.data);
+    if (m.type === "chat") beep();
+    if (m.type !== "atc") return;
+    if (m.kind === "chat") { log(`${m.from} (controllers): ${m.text}`); beep(); }
+    if (m.kind === "strip") { placed[m.call] = m.bay; strips(); }
+    if (m.kind === "squawk") squawks[m.call] = m.code;
+    if (m.kind === "handoff") {
+      beep();
+      if (confirm(`${m.from} is handing you ${m.call}. Accept?`)) atc({kind: "accept", to: m.from, call: m.call, freq});
+    }
+    if (m.kind === "accept") {
+      sendText(`Contact ${m.from} on ${m.freq.toFixed(3)}`, m.call);
+      log(`${m.from} accepted ${m.call}.`);
+    }
+  };
+};
+setInterval(() => {
+  const f = parseFloat($("atisfreq").value);
+  if (f && atis) send({type: "atis", freq: f, text: atis});
+}, 5000);
+</script>
