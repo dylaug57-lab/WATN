@@ -155,7 +155,7 @@ map.setMinZoom(5);
 const navLayer = L.layerGroup().addTo(map), navPane = map.createPane("nav"), dots = L.canvas({pane: "nav"});
 navPane.style.zIndex = 350;
 navPane.style.pointerEvents = "none";  // keeps aircraft clickable
-let points = [], navLoaded = false;
+let points = [], navLoaded = false, maxPoints = 250, lowPower = false;
 function csv(text) {
   const rows = text.trim().split("\n").map(line =>
     (line.match(/("([^"]|"")*"|[^,]*)(,|$)/g) || []).map(v => v.replace(/,$/, "").replace(/^"|"$/g, "")));
@@ -196,7 +196,7 @@ function draw() {
     if (zoom < from || !area.contains([lat, lon]) || !inIsles(lat, lon)) continue;
     L.circleMarker([lat, lon], {radius: 2, color, renderer: dots, interactive: false})
       .bindTooltip(textEl(name), {permanent: true, direction: "bottom", className: "wp"}).addTo(navLayer);
-    if (++count === 600) break;
+    if (++count >= maxPoints) break;
   }
 }
 map.on("moveend", draw);
@@ -451,7 +451,7 @@ show = list => {
   for (const a of air) {
     const p = a.pos, here = [p.lat, p.lon], t = trails[a.callsign] ||= {pts: [], at: 0};
     if (Date.now() - t.at > 4000) { t.pts.push(here); t.pts = t.pts.slice(-30); t.at = Date.now(); }
-    for (const pt of t.pts) L.circleMarker(pt, {radius: 1, color: "#587", interactive: false}).addTo(extras);
+    for (const pt of lowPower ? [] : t.pts) L.circleMarker(pt, {renderer: dots, radius: 1, color: "#587", interactive: false}).addTo(extras);
     const d = (p.gs || 0) / 3600;  // degrees of latitude flown in one minute
     if (d > 0.005) L.polyline([here, [p.lat + d * Math.cos(p.hdg), p.lon + d * Math.sin(p.hdg) / Math.cos(p.lat * Math.PI / 180)]],
       {color: "#6f9", weight: 1, interactive: false}).addTo(extras);
@@ -581,4 +581,38 @@ async function boundaries() {
 }
 const modeBeforeOutline = applyMode;
 applyMode = (move, mayLoad) => { modeBeforeOutline(move, mayLoad); boundaries(); };
+</script>
+<script>
+// Speed: redraw less often, and only what has changed
+let pending = null, timer = null, stripKey = "";
+const showNow = show;
+show = list => {
+  pending = list;
+  timer ||= setTimeout(() => { timer = null; showNow(pending); }, lowPower ? 2000 : 1000);
+};
+const buildStrips = strips;
+strips = () => {
+  if ($("strips").style.display !== "block") return (stripKey = "");
+  const key = JSON.stringify([latest.map(a => [a.callsign, a.aircraft, a.plan]), placed]);
+  if (key !== stripKey && !dragging) { stripKey = key; buildStrips(); }
+};
+let drawTimer;
+map.off("moveend", draw);
+map.on("moveend", () => { clearTimeout(drawTimer); drawTimer = setTimeout(draw, 250); });
+
+$("mode").insertAdjacentHTML("afterend", ' <label><input type="checkbox" id="perf"> Performance mode</label>');
+const tiles = [];
+map.eachLayer(l => { if (l instanceof L.TileLayer) tiles.push(l); });
+function setPower() {
+  lowPower = $("perf").checked;
+  localStorage.setItem("perf", lowPower ? "1" : "");
+  maxPoints = lowPower ? 80 : 250;
+  map.options.zoomAnimation = map.options.markerZoomAnimation = map.options.fadeAnimation = !lowPower;
+  for (const t of tiles) lowPower ? t.remove() : t.addTo(map);  // no world map in performance mode
+  if (!lowPower) applyMode(false, false);
+  draw();
+}
+$("perf").onchange = setPower;
+$("perf").checked = !!localStorage.getItem("perf");
+if ($("perf").checked) setPower();
 </script>
