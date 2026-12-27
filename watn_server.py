@@ -80,6 +80,31 @@ if ROLES_FILE.is_file():
     roles.update(json.loads(ROLES_FILE.read_text()))
 
 
+# Permanent storage: a secret GitHub Gist holding roles.json
+GIST, TOKEN = os.environ.get("WATN_GIST", ""), os.environ.get("WATN_GITHUB_TOKEN", "")
+
+
+def gist(content=None):
+    """Read roles.json from the gist, or write it when content is given."""
+    data = None if content is None else json.dumps({"files": {"roles.json": {"content": content}}}).encode()
+    req = urllib.request.Request("https://api.github.com/gists/" + GIST, data=data,
+                                 method="GET" if data is None else "PATCH",
+                                 headers={"Authorization": "Bearer " + TOKEN, "User-Agent": "WATN",
+                                          "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.load(r)["files"].get("roles.json", {}).get("content", "")
+
+
+gist_ok = False
+if GIST and TOKEN:
+    try:
+        roles.update(json.loads(gist() or "{}"))
+        gist_ok = True
+        print(f"Loaded {len(roles)} roles from the gist")
+    except Exception as e:
+        print(f"Could not load roles from the gist: {e}")
+
+
 def refusal(wid, callsign):
     """Return why this WID may not open this position, or None if it may."""
     rating = roles.get(wid, "S1")
@@ -102,8 +127,14 @@ async def assign(ws, request):
         return await ws.send(note("Check the WID and rating."))
     roles[wid] = rating
     ROLES_FILE.write_text(json.dumps(roles))
-    saved = ",".join(f"{w}:{r}" for w, r in roles.items())
-    await ws.send(note(f"{wid} is now {rating}. To keep it, set WATN_ROLES in Render to: {saved}"))
+    result = "It will be lost on restart: gist saving is not working."
+    if gist_ok:  # never overwrite the gist if it could not be read
+        try:
+            await asyncio.to_thread(gist, json.dumps(roles))
+            result = "Saved permanently."
+        except Exception as e:
+            print(f"Could not save roles: {e}")
+    await ws.send(note(f"{wid} is now {rating}. {result}"))
 
 
 async def handler(ws):
