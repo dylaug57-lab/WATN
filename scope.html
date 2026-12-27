@@ -43,7 +43,7 @@ dialog::backdrop{background:#000a}
 <b>Controller sign in</b><p>At the moment you can only control airports in the UK and Ireland.</p>
 <label>Full name<input id="s_name" required></label>
 <label>WATN ID (WID)<input id="s_wid" required></label>
-<label>Position<input id="s_pos" placeholder="EGLC_GND" required pattern="[Ee][GgIi][A-Za-z]{2}_[A-Za-z0-9_]{2,7}" title="A UK or Irish position, such as EGLC_GND"></label>
+<label>Position<input id="s_pos" placeholder="EGLC_GND" required pattern="([Ee][GgIi][A-Za-z]{2}|[Ll][Oo][Nn]|[Ss][Cc][Oo]|[Ss][Hh][Aa])_[A-Za-z0-9_]{2,7}" title="A UK or Irish position, such as EGLC_GND"></label>
 <label>Frequency<input id="s_freq" placeholder="121.705" required pattern="1[1-3][0-9]\.[0-9]{1,3}"></label>
 <label>SimBrief ID for ATIS runway (optional)<input id="s_sb"></label>
 <label>Runway in use (optional, overrides SimBrief)<input id="s_rwy" placeholder="23R"></label>
@@ -553,4 +553,27 @@ $("rating").onclose = () => {
   admin.onmessage = e => { log("SERVER: " + JSON.parse(e.data).text); $("r_pass").value = ""; };
   admin.onerror = () => log("Could not reach the server.");
 };
+</script>
+<script>
+// Green controller boundaries for Center and Approach, from VATSIM's community data
+const outline = L.layerGroup().addTo(map), RAW = "https://raw.githubusercontent.com/vatsimnetwork/";
+map.attributionControl.addAttribution("Boundaries: VATSpy and SimAware projects (CC BY-SA 4.0)");
+async function boundaries() {
+  outline.clearLayers();
+  const fac = $("fac").value, area = $("call").value.trim().toUpperCase().split("_")[0];
+  if ($("mode").value !== "radar" || !["Center", "Approach/Departure"].includes(fac)) return;
+  try {
+    const url = fac === "Center" ? RAW + "vatspy-data-project/master/Boundaries.geojson"
+      : RAW + `simaware-tracon-project/main/Boundaries/${area}/${area}.json`;
+    const data = JSON.parse(await get(url));
+    if ($("fac").value !== fac) return;
+    const shape = L.geoJSON(data, {interactive: false, style: {color: "#0f0", weight: 2, fill: false},
+      filter: f => fac !== "Center" || ["EGTT", "EGPX", "EISN"].includes(f.properties.id)});
+    outline.clearLayers();
+    outline.addLayer(shape);
+    if (shape.getBounds().isValid()) map.fitBounds(shape.getBounds());
+  } catch (e) { log("No boundary found for this position."); }
+}
+const modeBeforeOutline = applyMode;
+applyMode = (move, mayLoad) => { modeBeforeOutline(move, mayLoad); boundaries(); };
 </script>
