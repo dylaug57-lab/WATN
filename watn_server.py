@@ -73,7 +73,7 @@ ADMIN = os.environ.get("WATN_ADMIN", "")  # password for giving out ratings
 HOME = {"EGLC", "EGPH", "EICK", "EGGP"}
 # rating: (positions allowed, only at the four home airports?)
 RATINGS = {"S1": ({"DEL", "GND"}, True), "S2": ({"DEL", "GND"}, False),
-           "S3": ({"DEL", "GND", "TWR"}, True), "C1": ({"DEL", "GND", "TWR", "APP", "DEP", "CTR", "FSS"}, False)}
+           "S3": ({"DEL", "GND", "TWR"}, True), "C1": ({"DEL", "GND", "TWR", "APP", "DEP", "CTR", "CTL", "FSS"}, False)}
 CENTRES = {"LON", "SCO", "SHA", "EGTT", "EGPX", "EISN"}  # UK and Irish area control
 ROLES_FILE = HERE / "roles.json"
 roles = dict(p.strip().split(":", 1) for p in os.environ.get("WATN_ROLES", "").split(",") if ":" in p)
@@ -112,7 +112,7 @@ def refusal(wid, callsign):
     positions, home_only = RATINGS.get(rating, RATINGS["S1"])
     parts = callsign.split("_")
     airport, position = parts[0], parts[-1]
-    centre = position in ("CTR", "FSS") and airport in CENTRES
+    centre = position in ("CTR", "CTL", "FSS") and airport in CENTRES
     at_airport = airport in HOME if home_only else len(airport) == 4 or centre
     if airport[:2] not in ("EG", "EI") and not centre:
         return "At the moment you can only control airports in the UK and Ireland."

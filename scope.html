@@ -248,7 +248,7 @@ $("signin").onclose = () => {
   $("call").value = pos;
   $("freq").value = $("s_freq").value;
   $("fac").value = {DEL: "Delivery", GND: "Ground", TWR: "Tower", APP: "Approach/Departure",
-    DEP: "Approach/Departure", CTR: "Center", FSS: "Center"}[type] || "Tower";
+    DEP: "Approach/Departure", CTR: "Center", CTL: "Center", FSS: "Center"}[type] || "Tower";
   $("fac").onchange();
   connect();
   atis = lastWx = ""; letter = -1; $("atis").hidden = true;
@@ -562,14 +562,19 @@ async function boundaries() {
   outline.clearLayers();
   const fac = $("fac").value, area = $("call").value.trim().toUpperCase().split("_")[0];
   if ($("mode").value !== "radar" || !["Center", "Approach/Departure"].includes(fac)) return;
+  // LON_CTR is the whole region (EGTT); LON_S_CTR is its south sector (EGTT-S)
+  const parts = $("call").value.trim().toUpperCase().split("_");
+  const region = {LON: "EGTT", SCO: "EGPX", SHA: "EISN"}[area] || area;
+  const sector = [region, ...parts.slice(1, -1)].join("-");
   try {
     const url = fac === "Center" ? RAW + "vatspy-data-project/master/Boundaries.geojson"
       : RAW + `simaware-tracon-project/main/Boundaries/${area}/${area}.json`;
     const data = JSON.parse(await get(url));
     if ($("fac").value !== fac) return;
     const shape = L.geoJSON(data, {interactive: false, style: {color: "#0f0", weight: 2, fill: false},
-      filter: f => fac !== "Center" || ["EGTT", "EGPX", "EISN"].includes(f.properties.id)});
+      filter: f => fac !== "Center" || f.properties.id === sector});
     outline.clearLayers();
+    if (!shape.getLayers().length) return log("No outline found for sector " + sector + ".");
     outline.addLayer(shape);
     if (shape.getBounds().isValid()) map.fitBounds(shape.getBounds());
   } catch (e) { log("No boundary found for this position."); }
