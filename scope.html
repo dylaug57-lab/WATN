@@ -10,8 +10,7 @@ header{padding:6px;background:#0d2427}
 input,select,button{background:#000;color:inherit;border:1px solid #1f4a4f;padding:4px;font:inherit}
 #map{flex:1;background:#050b0c}
 #log{height:110px;overflow:auto;padding:4px 8px;white-space:pre-wrap;color:#e8e840;background:#000}
-.leaflet-tooltip.tag{background:none;border:0;box-shadow:none;color:#888;white-space:pre;font:12px Consolas,monospace}
-.leaflet-tooltip.tag.modec{color:#6f9}
+.leaflet-tooltip.tag{background:none;border:0;box-shadow:none;color:#6f9;white-space:pre;font:12px Consolas,monospace}
 .leaflet-tooltip.tag::before{display:none}
 .leaflet-tooltip.twy{background:none;border:0;box-shadow:none;color:#e8e840;padding:0}
 .leaflet-tooltip.twy::before{display:none}
@@ -19,35 +18,40 @@ input,select,button{background:#000;color:inherit;border:1px solid #1f4a4f;paddi
 .leaflet-tooltip.wp{background:none;border:0;box-shadow:none;color:#ddd;font:10px Consolas,monospace;padding:0}
 .leaflet-tooltip.wp::before{display:none}
 #card{display:none;position:fixed;right:10px;top:100px;z-index:1000;width:260px;padding:10px;background:#0d2427;border:1px solid #2f8f88;white-space:pre-wrap;overflow-wrap:anywhere}
-#ver{position:fixed;right:6px;bottom:4px;z-index:1000;color:#8aa}
-#atisbox{display:none;position:fixed;left:10px;top:100px;z-index:1000;width:300px;padding:10px;background:#0d2427;border:1px solid #2f8f88}
-#atext{width:100%;box-sizing:border-box;margin:6px 0;background:#000;color:inherit;font:inherit}
+#call,#freq,#fac{display:none}
+dialog{background:#0d2427;color:#d8eeee;border:1px solid #2f8f88;border-radius:8px;padding:18px;width:300px}
+dialog label{display:block;margin-bottom:8px}
+dialog input{display:block;width:100%;box-sizing:border-box;margin-top:2px}
+dialog::backdrop{background:#000a}
+#atis{padding:4px 8px;background:#10181a;color:#fff;white-space:pre-wrap}
 </style>
 <header>
 <input id="server" value="ws://localhost:8765" size="20">
 <input id="call" placeholder="EGCC_TWR" size="10">
 <input id="freq" placeholder="118.625" size="8">
-<select id="fac"><option>Tower</option><option>Ground</option><option>Approach/Departure</option><option>Center</option></select>
+<select id="fac"><option>Delivery</option><option>Tower</option><option>Ground</option><option>Approach/Departure</option><option>Center</option></select>
 <button id="go">Connect</button>
 <input id="icao" placeholder="Airport, e.g. EGCC" size="16">
 <button id="load">Load airport</button>
 <button id="ptt">Hold to talk (Right Ctrl)</button>
-<button id="hdgtool">Heading tool</button> <b id="hdgout"></b>
 </header>
 <header><label><input type="checkbox" id="nav"> Radar data (waypoints and airports)</label>
 <input id="fixes" type="file" title="Optional: newer earth_fix.dat file">
-<input id="wx" placeholder="METAR: EGCC" size="12"><button id="getwx">Get METAR</button> <button id="atisopen">ATIS</button> <b id="metar"></b></header>
+<input id="wx" placeholder="METAR: EGCC" size="12"><button id="getwx">Get METAR</button> <b id="metar"></b></header>
+<div id="atis" hidden><span id="atistext"></span> <button id="sendatis">Send on frequency</button></div>
+<dialog id="signin"><form method="dialog">
+<b>Controller sign in</b><p></p>
+<label>Full name<input id="s_name" required></label>
+<label>WATN ID (WID)<input id="s_wid" required></label>
+<label>Position<input id="s_pos" placeholder="EGCC_DEL" required pattern="[A-Za-z0-9_]{3,12}"></label>
+<label>Frequency<input id="s_freq" placeholder="121.705" required pattern="1[1-3][0-9]\.[0-9]{1,3}"></label>
+<label>SimBrief ID for ATIS runway (optional)<input id="s_sb"></label>
+<label>Runway in use (optional, overrides SimBrief)<input id="s_rwy" placeholder="23R"></label>
+<button value="ok">Connect</button> <button value="cancel" formnovalidate>Cancel</button>
+</form></dialog>
 <div id="map"></div>
 <div id="card"><div id="info"></div><button id="close">Close</button></div>
-<div id="atisbox">
-<input id="aicao" placeholder="EGCC" size="6" maxlength="4">
-Information <input id="aletter" value="A" size="2" maxlength="1">
-<textarea id="atext" rows="6" maxlength="600" placeholder="Runway in use, wind, QNH, remarks"></textarea>
-<button id="apub">Publish</button> <button id="ametar">Add METAR</button>
-<button id="adel">Remove</button> <button id="aclose">Close</button>
-</div>
 <div id="log"></div>
-<div id="ver">V1</div>
 <input id="text" placeholder="Message on your frequency, or click an aircraft for a private one">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
@@ -102,7 +106,6 @@ function card() {
   const hdg = p.hdg == null ? "-" : String((Math.round(p.hdg * 180 / Math.PI) + 359) % 360 + 1).padStart(3, "0") + "\u00b0";
   $("info").textContent = [
     `Callsign: ${plan.callsign || a.callsign}`,
-    `Squawk:   ${a.squawk || "-"}`,
     `Aircraft: ${plan.aircraft || a.aircraft || "-"}`,
     `Heading:  ${hdg} (live)`,
     `From:     ${plan.departure || "-"}`,
@@ -114,68 +117,20 @@ $("close").onclick = () => { selected = null; card(); };
 function show(list) {
   latest = list;
   card();
-  drawHeading();
   traffic.clearLayers();
   for (const a of list) {
     const p = a.pos || {}, plan = a.plan || {};
     if (p.lat == null || p.lon == null) continue;
-    const sq = `SQ ${a.squawk || "----"}`;
+    const mine = a.freqs[0] === freq;
     const tag = a.modec
-      ? `${a.callsign} ${a.aircraft || ""}\n${sq}\n${Math.round(p.alt || 0)}ft ${Math.round(p.gs || 0)}kt ${plan.arrival || ""}`
-      : `${a.callsign}\n${sq}`;
-    L.circleMarker([p.lat, p.lon], {radius: a.ident ? 10 : 5, color: a.ident ? "#ffd23f" : a.modec ? "#6f9" : "#888"})
-      .bindTooltip(textEl(tag), {permanent: true, direction: "right", className: a.modec ? "tag modec" : "tag"})
-      .on("click", () => { if (measuring) return; selected = a.callsign; card(); $("text").value = `.msg ${a.callsign} `; $("text").focus(); })
+      ? `${a.callsign} ${a.aircraft || ""}\n${Math.round(p.alt || 0)}ft ${Math.round(p.gs || 0)}kt ${plan.arrival || ""}`
+      : a.callsign;
+    L.circleMarker([p.lat, p.lon], {radius: a.ident ? 10 : 5, color: a.ident ? "#ffd23f" : mine ? "#6f9" : "#888"})
+      .bindTooltip(textEl(tag), {permanent: true, direction: "right", className: "tag"})
+      .on("click", () => { selected = a.callsign; card(); $("text").value = `.msg ${a.callsign} `; $("text").focus(); })
       .addTo(traffic);
   }
 }
-
-// Heading tool: click an aircraft or a point, then click where you want it to go.
-const headingLayer = L.layerGroup().addTo(map);
-let measuring = false, from = null, to = null, fixed = false;
-function startPoint() {
-  if (typeof from !== "string") return from;
-  const p = (latest.find(a => a.callsign === from) || {}).pos;
-  return p && p.lat != null ? L.latLng(p.lat, p.lon) : null;
-}
-function drawHeading() {
-  headingLayer.clearLayers();
-  const a = from && startPoint();
-  $("hdgout").textContent = measuring && !a ? "Click a start point" : "";
-  if (!a || !to) return;
-  const r = Math.PI / 180, dLon = (to.lng - a.lng) * r;
-  const y = Math.sin(dLon) * Math.cos(to.lat * r);
-  const x = Math.cos(a.lat * r) * Math.sin(to.lat * r) - Math.sin(a.lat * r) * Math.cos(to.lat * r) * Math.cos(dLon);
-  const deg = (Math.round(Math.atan2(y, x) / r) + 359) % 360 + 1;
-  const text = `${String(deg).padStart(3, "0")}\u00b0T  ${(map.distance(a, to) / 1852).toFixed(1)} NM`;
-  L.polyline([a, to], {color: "#fff", weight: 2, dashArray: "6 4", interactive: false}).addTo(headingLayer);
-  $("hdgout").textContent = text;
-}
-function setTool(on) {
-  measuring = on;
-  from = to = null;
-  fixed = false;
-  $("hdgtool").style.background = on ? "#2f8f88" : "";
-  map.getContainer().style.cursor = on ? "crosshair" : "";
-  drawHeading();
-}
-$("hdgtool").onclick = () => setTool(!measuring);
-addEventListener("keydown", e => { if (e.key === "Escape") setTool(false); });
-map.on("click", e => {
-  if (!measuring) return;
-  if (!from || fixed) {
-    const near = latest.find(a => a.pos && a.pos.lat != null &&
-      map.latLngToContainerPoint([a.pos.lat, a.pos.lon]).distanceTo(e.containerPoint) < 15);
-    from = near ? near.callsign : e.latlng;
-    to = null;
-    fixed = false;
-  } else {
-    to = e.latlng;
-    fixed = true;
-  }
-  drawHeading();
-});
-map.on("mousemove", e => { if (from && !fixed) { to = e.latlng; drawHeading(); } });
 
 if (location.protocol === "https:")
   $("server").value = "wss://" + location.host + "/" + location.search;
@@ -263,65 +218,93 @@ async function metar() {
 $("getwx").onclick = metar;
 setInterval(metar, 300000);
 
-function sendAtis(text) {
-  if (!ws || ws.readyState !== 1) return log("Press Connect first.");
-  const icao = $("aicao").value.trim().toUpperCase();
-  const letter = $("aletter").value.trim().toUpperCase();
-  if (!/^[A-Z0-9]{4}$/.test(icao) || !/^[A-Z]$/.test(letter)) return log("Enter an airport code and an information letter.");
-  ws.send(JSON.stringify({type: "atis", icao, letter, text}));
-  if (text) $("aletter").value = letter === "Z" ? "A" : String.fromCharCode(letter.charCodeAt(0) + 1);
-}
-$("atisopen").onclick = () => {
-  $("atisbox").style.display = "block";
-  if (!$("aicao").value) $("aicao").value = $("icao").value.toUpperCase();
-};
-$("aclose").onclick = () => $("atisbox").style.display = "none";
-$("apub").onclick = () => {
-  if (!$("atext").value.trim()) return log("Type the ATIS text first.");
-  sendAtis($("atext").value.trim());
-};
-$("adel").onclick = () => sendAtis("");
-$("ametar").onclick = async () => {
-  const code = $("aicao").value.trim().toUpperCase();
-  if (!/^[A-Z0-9]{4}$/.test(code)) return log("Enter an airport code.");
-  try {
-    const key = new URLSearchParams(location.search).get("key") || "";
-    const raw = await get(`/metar?ids=${code}&key=${encodeURIComponent(key)}`);
-    $("atext").value = ($("atext").value + "\n" + raw).trim();
-  } catch (e) { log("METAR unavailable"); }
+const fields = ["s_name", "s_wid", "s_pos", "s_freq", "s_sb", "s_rwy"];
+let me = {}, atis = "", letter = -1, lastWx = "";
+for (const f of fields) $(f).value = localStorage.getItem(f) || "";
+$("go").onclick = () => $("signin").showModal();
+$("signin").onclose = () => {
+  if ($("signin").returnValue !== "ok") return;
+  for (const f of fields) localStorage.setItem(f, $(f).value.trim());
+  const pos = $("s_pos").value.trim().toUpperCase(), [area] = pos.split("_"), type = pos.split("_").pop();
+  me = {name: $("s_name").value.trim(), wid: $("s_wid").value.trim(), area};
+  $("call").value = pos;
+  $("freq").value = $("s_freq").value;
+  $("fac").value = {DEL: "Delivery", GND: "Ground", TWR: "Tower", APP: "Approach/Departure",
+    DEP: "Approach/Departure", CTR: "Center", FSS: "Center"}[type] || "Tower";
+  $("fac").onchange();
+  connect();
+  atis = lastWx = ""; letter = -1; $("atis").hidden = true;
+  if (/^[A-Z]{4}$/.test(area)) {
+    $("icao").value = $("wx").value = area;
+    $("load").click();
+    metar();
+    makeAtis();
+  }
 };
 
-let welcomed = false, tries = 0, retry = null;  // for reconnecting after a drop
-$("go").onclick = () => { welcomed = false; tries = 0; connectScope(); };
-function connectScope() {
-  clearTimeout(retry);
+async function makeAtis() {
+  if (!/^[A-Z]{4}$/.test(me.area || "")) return;
+  const key = encodeURIComponent(new URLSearchParams(location.search).get("key") || "");
+  try {
+    const wx = await get(`/metar?ids=${me.area}&key=${key}`);
+    if (!wx || wx === lastWx) return;
+    let runway = $("s_rwy").value.trim().toUpperCase(), level = "";
+    const id = $("s_sb").value.trim();
+    if (id) try {
+      const plan = JSON.parse(await get(`/simbrief?id=${encodeURIComponent(id)}&key=${key}`));
+      const end = [plan.origin, plan.destination].find(a => a && a.icao_code === me.area);
+      if (end) {
+        runway = runway || end.plan_rwy || "";
+        if (typeof end.trans_alt === "string") level = end.trans_alt;
+      } else log("SimBrief flight doesn't use " + me.area + ", so no runway taken from it.");
+    } catch (e) { log("SimBrief not available for ATIS."); }
+    const find = re => wx.match(re);
+    const wind = find(/\b(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?(KT|MPS)\b/);
+    const vis = find(/\s(CAVOK|\d{4}|\d{1,2}SM)\b/), temp = find(/\s(M?\d\d)\/(M?\d\d)?\s/);
+    const q = find(/\bQ(\d{4})\b/), alt = find(/\bA(\d{4})\b/);
+    const clouds = [...wx.matchAll(/\b(FEW|SCT|BKN|OVC)(\d{3})/g)]
+      .map(c => `${{FEW: "few", SCT: "scattered", BKN: "broken", OVC: "overcast"}[c[1]]} ${c[2] * 100} ft`);
+    lastWx = wx;
+    const code = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[++letter % 26];
+    atis = [`${me.area} information ${code}, time ${new Date().toISOString().slice(11, 16)}Z`,
+      runway && `runway in use ${runway}`,
+      level && `transition altitude ${level} ft`,
+      wind && `wind ${wind[1] === "VRB" ? "variable" : wind[1] + " degrees"} ${+wind[2]}${wind[3] ? " gusting " + +wind[3] : ""} ${wind[4] === "KT" ? "knots" : "metres per second"}`,
+      vis && (vis[1] === "CAVOK" ? "CAVOK" : `visibility ${vis[1] === "9999" ? "10 km or more" : vis[1].endsWith("SM") ? vis[1] : +vis[1] + " metres"}`),
+      clouds.length && `cloud ${clouds.join(", ")}`,
+      temp && `temperature ${temp[1].replace("M", "minus ")}` + (temp[2] ? `, dew point ${temp[2].replace("M", "minus ")}` : ""),
+      q ? `QNH ${+q[1]}` : alt && `altimeter ${(alt[1] / 100).toFixed(2)}`,
+      `advise on first contact you have information ${code}`].filter(Boolean).join(". ") + ".";
+    $("atistext").textContent = atis;
+    $("atis").hidden = false;
+    map.invalidateSize();
+  } catch (e) { log("ATIS unavailable: METAR could not be loaded."); }
+}
+setInterval(makeAtis, 300000);
+function sendText(text, to) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({type: "chat", freq, to, text}));
+}
+$("sendatis").onclick = () => { sendText(atis, null); log("ATIS sent."); };
+
+function connect() {
   freq = Math.round(parseFloat($("freq").value) * 1000) / 1000;
   if (!$("call").value.trim() || !freq) return log("Enter a callsign and frequency.");
   if (ws) { ws.onclose = null; ws.close(); }
   ws = new WebSocket($("server").value);
   ws.onopen = () => ws.send(JSON.stringify({type: "hello", role: "atc",
-    callsign: $("call").value.trim(), freq, facility: $("fac").value}));
+    callsign: $("call").value.trim(), freq, facility: $("fac").value, name: me.name, wid: me.wid}));
   ws.binaryType = "arraybuffer";
   startAudio();
   ws.onmessage = e => {
     if (typeof e.data !== "string") return play(e.data);
     const m = JSON.parse(e.data);
     if (m.type === "traffic") show(m.list);
+    if (m.type === "chat" && m.to && atis && /\batis\b/i.test(m.text)) sendText(atis, m.from);
     if (m.type === "chat") log(`${m.from}${m.to ? " (private)" : ""}: ${m.text}`);
-    if (m.type === "server") {
-      log("SERVER: " + m.text);
-      if (m.text === "Welcome to WATN.") { welcomed = true; tries = 0; }
-    }
+    if (m.type === "server") log("SERVER: " + m.text);
   };
-  ws.onclose = e => {
-    log(`Disconnected (code ${e.code}${e.reason ? ": " + e.reason : ""}).`);
-    show([]);
-    if (welcomed && tries < 10) {
-      log(`Reconnecting in 5 seconds (try ${++tries} of 10)...`);
-      retry = setTimeout(connectScope, 5000);
-    }
-  };
-}
+  ws.onclose = () => { log("Disconnected."); show([]); };
+};
 
 let audio, talking = false, next = 0;
 async function startAudio() {

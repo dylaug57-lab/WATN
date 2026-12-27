@@ -1,11 +1,10 @@
 """WATN relay server. Passes messages between pilots and controllers."""
-import asyncio, json, os, re, urllib.parse, urllib.request
-from websockets.datastructures import Headers
-from websockets.http11 import Response
+import asyncio, json, os, re, urllib.request
+from pathlib import Path
+from urllib.parse import urlsplit, parse_qs, quote
 from websockets.asyncio.server import serve, broadcast
 
 clients = {}  # websocket -> info
-atis = {}  # airport code -> ATIS, removed when its controller leaves
 
 
 def roster():
@@ -16,6 +15,58 @@ def roster():
 
 def note(text):
     return json.dumps({"type": "server", "text": text})
+
+
+KEY = os.environ.get("WATN_KEY", "")  # password needed to connect
+HERE = Path(__file__).parent
+
+
+def fetch_metar(code):
+    req = urllib.request.Request("https://aviationweather.gov/api/data/metar?ids=" + code,
+                                 headers={"User-Agent": "WATN"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return r.read().decode(errors="replace").strip()
+
+
+def fetch_simbrief(user):
+    kind = "userid" if user.isdigit() else "username"
+    url = f"https://www.simbrief.com/api/xml.fetcher.php?{kind}={quote(user)}&json=1"
+    with urllib.request.urlopen(url, timeout=15) as r:
+        return r.read().decode(errors="replace")
+
+
+async def web(connection, request):
+    """Serve the radar and scope pages, and check the password on app connections."""
+    url = urlsplit(request.path)
+    if request.headers.get("Upgrade", "").lower() == "websocket":
+        if KEY and parse_qs(url.query).get("key") != [KEY]:
+            return connection.respond(403, "Wrong or missing key\n")
+        return None
+    name = url.path.strip("/") or "radar.html"
+    if name == "simbrief":
+        query = parse_qs(url.query)
+        user = query.get("id", [""])[0]
+        if (KEY and query.get("key") != [KEY]) or not re.fullmatch(r"[\w.-]{1,30}", user):
+            return connection.respond(403, "Not allowed\n")
+        try:
+            return connection.respond(200, await asyncio.to_thread(fetch_simbrief, user))
+        except Exception:
+            return connection.respond(502, "SimBrief unavailable\n")
+    if name == "metar":
+        query = parse_qs(url.query)
+        code = query.get("ids", [""])[0].upper()
+        if (KEY and query.get("key") != [KEY]) or not re.fullmatch("[A-Z0-9]{4}", code):
+            return connection.respond(403, "Not allowed\n")
+        try:
+            return connection.respond(200, await asyncio.to_thread(fetch_metar, code))
+        except Exception:
+            return connection.respond(502, "Weather service unavailable\n")
+    if name not in ("radar.html", "scope.html") or not (HERE / name).is_file():
+        return connection.respond(404, "Not found\n")
+    response = connection.respond(200, (HERE / name).read_text(encoding="utf-8"))
+    del response.headers["Content-Type"]
+    response.headers["Content-Type"] = "text/html; charset=utf-8"
+    return response
 
 
 async def handler(ws):
@@ -34,29 +85,15 @@ async def handler(ws):
         await ws.send(note("Welcome to WATN."))
         broadcast(clients, roster())
         async for raw in ws:
-            if isinstance(raw, bytes):  # voice: pass to everyone on the talker's frequency
-                if me["freqs"]:
+            if isinstance(raw, bytes):  # voice, sent on COM1 or the controller's frequency
+                if me["role"] != "radar" and me["freqs"] and len(raw) <= 3200:
                     broadcast([w for w, c in clients.items() if w is not ws and me["freqs"][0] in c["freqs"]],
-                              call.encode("ascii", "replace")[:12].ljust(12) + raw)
+                              call.ljust(12).encode("ascii", "replace")[:12] + raw)
                 continue
             m = json.loads(raw)
             if m["type"] == "position":
-                me.update(pos=m.get("pos"), modec=m.get("modec"), ident=m.get("ident"),
-                          squawk=str(m.get("squawk") or "")[:4])
+                me.update(pos=m.get("pos"), modec=m.get("modec"), ident=m.get("ident"))
                 me["freqs"] = [round(float(f), 3) for f in m["freqs"]]
-            elif m["type"] == "atis" and me["role"] == "atc":
-                icao = str(m["icao"]).upper()
-                text = str(m.get("text", "")).strip()[:600]
-                letter = str(m.get("letter", "A")).upper()[:1]
-                if not re.fullmatch("[A-Z0-9]{4}", icao):
-                    await ws.send(note("An ATIS needs a 4-letter airport code."))
-                elif icao in atis and atis[icao]["by"] != call:
-                    await ws.send(note(f"{atis[icao]['by']} already runs the {icao} ATIS."))
-                elif text:
-                    atis[icao] = {"icao": icao, "letter": letter, "text": text, "by": call}
-                    await ws.send(note(f"{icao} ATIS {letter} published."))
-                elif atis.pop(icao, None):
-                    await ws.send(note(f"{icao} ATIS removed."))
             elif m["type"] == "plan":
                 me["plan"] = m["plan"]
             elif m["type"] == "chat":
@@ -71,64 +108,24 @@ async def handler(ws):
     except (ValueError, KeyError, TypeError):
         await ws.close(1003, "Bad message")
     finally:
-        gone = clients.pop(ws, None)
-        if gone:
-            for icao in [k for k, a in atis.items() if a["by"] == gone["callsign"]]:
-                del atis[icao]
+        if clients.pop(ws, None):
             broadcast(clients, roster())
 
 
 async def traffic():
     """Send every pilot's latest data to the radar pages once a second."""
-    keys = ("callsign", "aircraft", "selcal", "plan", "freqs", "pos", "modec", "ident", "aircraft", "airline", "squawk")
+    keys = ("callsign", "aircraft", "selcal", "plan", "freqs", "pos", "modec", "ident", "aircraft", "airline")
     while True:
-        out = json.dumps({"type": "traffic", "atis": list(atis.values()), "list": [
+        out = json.dumps({"type": "traffic", "list": [
             {k: c.get(k) for k in keys} for c in clients.values() if c["role"] == "pilot"]})
         broadcast([w for w, c in clients.items() if c["role"] in ("radar", "atc", "pilot")], out)
         await asyncio.sleep(0.25)
 
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-PAGES = {"/": "scope.html", "/scope.html": "scope.html", "/radar.html": "radar.html", "/atc.html": "atc.html"}
-
-
-def reply(status, reason, body, kind="text/plain"):
-    headers = Headers([("Content-Type", kind + "; charset=utf-8"),
-                       ("Content-Length", str(len(body))), ("Connection", "close")])
-    return Response(status, reason, headers, body)
-
-
-def get_metar(code):
-    url = "https://aviationweather.gov/api/data/metar?ids=" + code
-    req = urllib.request.Request(url, headers={"User-Agent": "WATN"})
-    with urllib.request.urlopen(req, timeout=10) as r:
-        return r.read().strip()
-
-
-async def web(connection, request):
-    """Answer ordinary browser visits. Returning None carries on as a WebSocket."""
-    if request.headers.get("Upgrade", "").lower() == "websocket":
-        return None
-    url = urllib.parse.urlsplit(request.path)
-    if url.path == "/metar":
-        code = urllib.parse.parse_qs(url.query).get("ids", [""])[0].upper()
-        if not re.fullmatch("[A-Z0-9]{4}", code):
-            return reply(400, "Bad Request", b"Bad airport code")
-        try:
-            return reply(200, "OK", await asyncio.to_thread(get_metar, code))
-        except OSError:
-            return reply(502, "Bad Gateway", b"Weather service unavailable")
-    name = PAGES.get(url.path)
-    if name and os.path.isfile(os.path.join(HERE, name)):
-        with open(os.path.join(HERE, name), "rb") as f:
-            return reply(200, "OK", f.read(), "text/html")
-    return reply(404, "Not Found", b"Page not found")
-
-
 async def main():
-    port = int(os.environ.get("PORT", 8765))  # Render sets PORT
+    port = int(os.environ.get("PORT", 8765))
     async with serve(handler, "0.0.0.0", port, process_request=web):
-        print(f"WATN server running on port {port}", flush=True)
+        print(f"WATN server running on port {port}")
         await traffic()
 
 
