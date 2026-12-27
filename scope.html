@@ -17,6 +17,7 @@ input,select,button{background:#000;color:inherit;border:1px solid #1f4a4f;paddi
 .leaflet-tile{filter:grayscale(1) invert(1) brightness(.6) contrast(1.2)}
 .leaflet-tooltip.wp{background:none;border:0;box-shadow:none;color:#ddd;font:10px Consolas,monospace;padding:0}
 .leaflet-tooltip.wp::before{display:none}
+#card{display:none;position:fixed;right:10px;top:100px;z-index:1000;width:260px;padding:10px;background:#0d2427;border:1px solid #2f8f88;white-space:pre-wrap;overflow-wrap:anywhere}
 </style>
 <header>
 <input id="server" value="ws://localhost:8765" size="20">
@@ -32,6 +33,7 @@ input,select,button{background:#000;color:inherit;border:1px solid #1f4a4f;paddi
 <input id="fixes" type="file" title="Optional: newer earth_fix.dat file">
 <input id="wx" placeholder="METAR: EGCC" size="12"><button id="getwx">Get METAR</button> <b id="metar"></b></header>
 <div id="map"></div>
+<div id="card"><div id="info"></div><button id="close">Close</button></div>
 <div id="log"></div>
 <input id="text" placeholder="Message on your frequency, or click an aircraft for a private one">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
@@ -77,7 +79,27 @@ $("load").onclick = async () => {
   } catch (e) { log("Could not load airport: " + e.message); }
 };
 
+let selected = null, latest = [];
+function card() {
+  const a = latest.find(x => x.callsign === selected);
+  $("card").style.display = a ? "block" : "none";
+  if (!a) return;
+  const plan = Object.fromEntries(Object.entries(a.plan || {}).map(([k, v]) => [k.toLowerCase(), v]));
+  const p = a.pos || {};
+  const hdg = p.hdg == null ? "-" : String((Math.round(p.hdg * 180 / Math.PI) + 359) % 360 + 1).padStart(3, "0") + "\u00b0";
+  $("info").textContent = [
+    `Callsign: ${plan.callsign || a.callsign}`,
+    `Aircraft: ${plan.aircraft || a.aircraft || "-"}`,
+    `Heading:  ${hdg} (live)`,
+    `From:     ${plan.departure || "-"}`,
+    `To:       ${plan.arrival || "-"}`,
+    `Cruise:   ${plan.altitude || "-"}`,
+    `Route:    ${plan.route || "No route filed"}`].join("\n");
+}
+$("close").onclick = () => { selected = null; card(); };
 function show(list) {
+  latest = list;
+  card();
   traffic.clearLayers();
   for (const a of list) {
     const p = a.pos || {}, plan = a.plan || {};
@@ -88,7 +110,7 @@ function show(list) {
       : a.callsign;
     L.circleMarker([p.lat, p.lon], {radius: a.ident ? 10 : 5, color: a.ident ? "#ffd23f" : mine ? "#6f9" : "#888"})
       .bindTooltip(textEl(tag), {permanent: true, direction: "right", className: "tag"})
-      .on("click", () => { $("text").value = `.msg ${a.callsign} `; $("text").focus(); })
+      .on("click", () => { selected = a.callsign; card(); $("text").value = `.msg ${a.callsign} `; $("text").focus(); })
       .addTo(traffic);
   }
 }
