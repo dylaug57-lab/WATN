@@ -23,6 +23,7 @@ input,select,button{background:#000;color:inherit;border:1px solid #1f4a4f;paddi
 <button id="go">Connect</button>
 <input id="icao" placeholder="Airport, e.g. EGCC" size="16">
 <button id="load">Load airport</button>
+<button id="ptt">Hold to talk (Right Ctrl)</button>
 </header>
 <div id="map"></div>
 <div id="log"></div>
@@ -94,7 +95,10 @@ $("go").onclick = () => {
   ws = new WebSocket($("server").value);
   ws.onopen = () => ws.send(JSON.stringify({type: "hello", role: "atc",
     callsign: $("call").value.trim(), freq, facility: $("fac").value}));
+  ws.binaryType = "arraybuffer";
+  startAudio();
   ws.onmessage = e => {
+    if (typeof e.data !== "string") return play(e.data);
     const m = JSON.parse(e.data);
     if (m.type === "traffic") show(m.list);
     if (m.type === "chat") log(`${m.from}${m.to ? " (private)" : ""}: ${m.text}`);
@@ -102,6 +106,40 @@ $("go").onclick = () => {
   };
   ws.onclose = () => { log("Disconnected."); show([]); };
 };
+
+let audio, talking = false, next = 0;
+async function startAudio() {
+  if (audio) return audio.resume();
+  audio = new AudioContext({sampleRate: 8000});
+  try {
+    const mic = await navigator.mediaDevices.getUserMedia({audio: true});
+    const node = audio.createScriptProcessor(1024, 1, 1);
+    node.onaudioprocess = e => {
+      if (!talking || !ws || ws.readyState !== 1) return;
+      ws.send(Int16Array.from(e.inputBuffer.getChannelData(0),
+        s => Math.max(-1, Math.min(1, s)) * 32767));
+    };
+    audio.createMediaStreamSource(mic).connect(node);
+    node.connect(audio.destination);
+  } catch (e) { log("Microphone not available: " + e.message); }
+}
+function play(data) {
+  const pcm = new Int16Array(data.slice(12));
+  if (!audio || !pcm.length) return;
+  const buffer = audio.createBuffer(1, pcm.length, 8000);
+  buffer.getChannelData(0).set(Float32Array.from(pcm, s => s / 32768));
+  const source = audio.createBufferSource();
+  source.buffer = buffer;
+  source.connect(audio.destination);
+  if (next < audio.currentTime || next > audio.currentTime + 1) next = audio.currentTime + 0.2;
+  source.start(next);
+  next += buffer.duration;
+}
+function talk(on) { talking = on; $("ptt").style.background = on ? "#a00" : ""; }
+$("ptt").onpointerdown = () => talk(true);
+onpointerup = onblur = () => talk(false);
+onkeydown = e => { if (e.code === "ControlRight") talk(true); };
+onkeyup = e => { if (e.code === "ControlRight") talk(false); };
 
 $("text").onkeydown = e => {
   const v = e.target.value.trim();

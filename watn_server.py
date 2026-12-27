@@ -53,6 +53,11 @@ async def handler(ws):
         await ws.send(note("Welcome to WATN."))
         broadcast(clients, roster())
         async for raw in ws:
+            if isinstance(raw, bytes):  # voice, sent on COM1 or the controller's frequency
+                if me["role"] != "radar" and me["freqs"] and len(raw) <= 3200:
+                    broadcast([w for w, c in clients.items() if w is not ws and me["freqs"][0] in c["freqs"]],
+                              call.ljust(12).encode("ascii", "replace")[:12] + raw)
+                continue
             m = json.loads(raw)
             if m["type"] == "position":
                 me.update(pos=m.get("pos"), modec=m.get("modec"), ident=m.get("ident"))
