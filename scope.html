@@ -479,3 +479,33 @@ setInterval(() => {
   if (f && atis) send({type: "atis", freq: f, text: atis});
 }, 5000);
 </script>
+<script>
+// View modes: wide-area radar, or SMR (ground radar) for your own airport
+$("server").insertAdjacentHTML("beforebegin",
+  '<select id="mode"><option value="radar">Radar mode</option><option value="smr">SMR (airport ground)</option></select> ');
+function applyMode(move, mayLoad = true) {
+  const smr = $("mode").value === "smr";
+  map.eachLayer(l => { if (l instanceof L.TileLayer) l.setOpacity(smr ? 0 : 1); });
+  $("nav").checked = !smr;
+  $("nav").onchange();
+  const parts = airport.getLayers();
+  const bounds = parts.length ? L.featureGroup(parts).getBounds() : null;
+  if (smr) {
+    airport.addTo(map);
+    if (bounds) map.fitBounds(bounds);
+    else if (mayLoad && /^[A-Z]{4}$/.test($("icao").value.trim().toUpperCase())) $("load").click();
+  } else {
+    airport.remove();
+    if (move) map.setView(bounds ? bounds.getCenter() : map.getCenter(), $("fac").value === "Center" ? 7 : 9);
+  }
+}
+$("mode").onchange = () => applyMode(true);
+const loadAirport = $("load").onclick;
+$("load").onclick = async () => { await loadAirport(); applyMode(true, false); };  // no retry loop
+const connectWithExtras = connect;
+connect = () => {
+  connectWithExtras();
+  $("mode").value = ["Approach/Departure", "Center"].includes($("fac").value) ? "radar" : "smr";
+  applyMode(true);
+};
+</script>
