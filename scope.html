@@ -20,6 +20,8 @@ input,select,button{background:#000;color:inherit;border:1px solid #1f4a4f;paddi
 .leaflet-tooltip.wp::before{display:none}
 #card{display:none;position:fixed;right:10px;top:100px;z-index:1000;width:260px;padding:10px;background:#0d2427;border:1px solid #2f8f88;white-space:pre-wrap;overflow-wrap:anywhere}
 #ver{position:fixed;right:6px;bottom:4px;z-index:1000;color:#8aa}
+#atisbox{display:none;position:fixed;left:10px;top:100px;z-index:1000;width:300px;padding:10px;background:#0d2427;border:1px solid #2f8f88}
+#atext{width:100%;box-sizing:border-box;margin:6px 0;background:#000;color:inherit;font:inherit}
 </style>
 <header>
 <input id="server" value="ws://localhost:8765" size="20">
@@ -34,9 +36,16 @@ input,select,button{background:#000;color:inherit;border:1px solid #1f4a4f;paddi
 </header>
 <header><label><input type="checkbox" id="nav"> Radar data (waypoints and airports)</label>
 <input id="fixes" type="file" title="Optional: newer earth_fix.dat file">
-<input id="wx" placeholder="METAR: EGCC" size="12"><button id="getwx">Get METAR</button> <b id="metar"></b></header>
+<input id="wx" placeholder="METAR: EGCC" size="12"><button id="getwx">Get METAR</button> <button id="atisopen">ATIS</button> <b id="metar"></b></header>
 <div id="map"></div>
 <div id="card"><div id="info"></div><button id="close">Close</button></div>
+<div id="atisbox">
+<input id="aicao" placeholder="EGCC" size="6" maxlength="4">
+Information <input id="aletter" value="A" size="2" maxlength="1">
+<textarea id="atext" rows="6" maxlength="600" placeholder="Runway in use, wind, QNH, remarks"></textarea>
+<button id="apub">Publish</button> <button id="ametar">Add METAR</button>
+<button id="adel">Remove</button> <button id="aclose">Close</button>
+</div>
 <div id="log"></div>
 <div id="ver">V1</div>
 <input id="text" placeholder="Message on your frequency, or click an aircraft for a private one">
@@ -253,6 +262,34 @@ async function metar() {
 }
 $("getwx").onclick = metar;
 setInterval(metar, 300000);
+
+function sendAtis(text) {
+  if (!ws || ws.readyState !== 1) return log("Press Connect first.");
+  const icao = $("aicao").value.trim().toUpperCase();
+  const letter = $("aletter").value.trim().toUpperCase();
+  if (!/^[A-Z0-9]{4}$/.test(icao) || !/^[A-Z]$/.test(letter)) return log("Enter an airport code and an information letter.");
+  ws.send(JSON.stringify({type: "atis", icao, letter, text}));
+  if (text) $("aletter").value = letter === "Z" ? "A" : String.fromCharCode(letter.charCodeAt(0) + 1);
+}
+$("atisopen").onclick = () => {
+  $("atisbox").style.display = "block";
+  if (!$("aicao").value) $("aicao").value = $("icao").value.toUpperCase();
+};
+$("aclose").onclick = () => $("atisbox").style.display = "none";
+$("apub").onclick = () => {
+  if (!$("atext").value.trim()) return log("Type the ATIS text first.");
+  sendAtis($("atext").value.trim());
+};
+$("adel").onclick = () => sendAtis("");
+$("ametar").onclick = async () => {
+  const code = $("aicao").value.trim().toUpperCase();
+  if (!/^[A-Z0-9]{4}$/.test(code)) return log("Enter an airport code.");
+  try {
+    const key = new URLSearchParams(location.search).get("key") || "";
+    const raw = await get(`/metar?ids=${code}&key=${encodeURIComponent(key)}`);
+    $("atext").value = ($("atext").value + "\n" + raw).trim();
+  } catch (e) { log("METAR unavailable"); }
+};
 
 $("go").onclick = () => {
   freq = Math.round(parseFloat($("freq").value) * 1000) / 1000;

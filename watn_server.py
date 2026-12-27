@@ -5,6 +5,7 @@ from websockets.http11 import Response
 from websockets.asyncio.server import serve, broadcast
 
 clients = {}  # websocket -> info
+atis = {}  # airport code -> ATIS, removed when its controller leaves
 
 
 def roster():
@@ -38,6 +39,19 @@ async def handler(ws):
                 me.update(pos=m.get("pos"), modec=m.get("modec"), ident=m.get("ident"),
                           squawk=str(m.get("squawk") or "")[:4])
                 me["freqs"] = [round(float(f), 3) for f in m["freqs"]]
+            elif m["type"] == "atis" and me["role"] == "atc":
+                icao = str(m["icao"]).upper()
+                text = str(m.get("text", "")).strip()[:600]
+                letter = str(m.get("letter", "A")).upper()[:1]
+                if not re.fullmatch("[A-Z0-9]{4}", icao):
+                    await ws.send(note("An ATIS needs a 4-letter airport code."))
+                elif icao in atis and atis[icao]["by"] != call:
+                    await ws.send(note(f"{atis[icao]['by']} already runs the {icao} ATIS."))
+                elif text:
+                    atis[icao] = {"icao": icao, "letter": letter, "text": text, "by": call}
+                    await ws.send(note(f"{icao} ATIS {letter} published."))
+                elif atis.pop(icao, None):
+                    await ws.send(note(f"{icao} ATIS removed."))
             elif m["type"] == "plan":
                 me["plan"] = m["plan"]
             elif m["type"] == "chat":
@@ -52,7 +66,10 @@ async def handler(ws):
     except (ValueError, KeyError, TypeError):
         await ws.close(1003, "Bad message")
     finally:
-        if clients.pop(ws, None):
+        gone = clients.pop(ws, None)
+        if gone:
+            for icao in [k for k, a in atis.items() if a["by"] == gone["callsign"]]:
+                del atis[icao]
             broadcast(clients, roster())
 
 
@@ -60,7 +77,7 @@ async def traffic():
     """Send every pilot's latest data to the radar pages once a second."""
     keys = ("callsign", "aircraft", "selcal", "plan", "freqs", "pos", "modec", "ident", "aircraft", "airline", "squawk")
     while True:
-        out = json.dumps({"type": "traffic", "list": [
+        out = json.dumps({"type": "traffic", "atis": list(atis.values()), "list": [
             {k: c.get(k) for k in keys} for c in clients.values() if c["role"] == "pilot"]})
         broadcast([w for w, c in clients.items() if c["role"] in ("radar", "atc", "pilot")], out)
         await asyncio.sleep(0.25)

@@ -21,10 +21,12 @@ aside{top:76px;left:10px;width:200px;max-height:45%;overflow:auto}
 .plane.ident{color:#ffd23f}
 .leaflet-div-icon{background:none;border:0}
 @media(max-width:600px){header{top:80px;left:10px}aside{top:auto;bottom:24px;max-height:25%}#card{bottom:auto;top:180px}}
+#atis summary{padding:7px 4px;cursor:pointer;color:#ffd23f}
+#atis p{margin:0 4px 8px;white-space:pre-wrap;overflow-wrap:anywhere}
 </style>
 <div id="map"></div>
 <header class="panel"><b>WATN Radar</b><span id="status">Not connected</span><input id="server" value="ws://localhost:8765"><button id="go">Connect</button></header>
-<aside class="panel"><input id="search" placeholder="Search callsign"><div id="list"></div></aside>
+<aside class="panel"><input id="search" placeholder="Search callsign"><div id="list"></div><div id="atis"></div></aside>
 <div id="card" class="panel"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
@@ -91,8 +93,24 @@ function show(list) {
 }
 $("search").oninput = () => show(pilots);
 
-if (location.protocol === "https:")
-  $("server").value = "wss://" + location.host + "/" + location.search;
+let atisSeen = "[]";
+const atisOpen = new Set();
+function showAtis(list) {
+  const now = JSON.stringify(list);
+  if (now === atisSeen) return;  // don't redraw while someone is reading
+  atisSeen = now;
+  $("atis").replaceChildren();
+  for (const a of list) {
+    const box = add($("atis"), "details", "");
+    add(box, "summary", `${a.icao} ATIS ${a.letter}`);
+    add(box, "p", a.text);
+    add(box, "p", "From " + a.by);
+    box.open = atisOpen.has(a.icao);
+    box.ontoggle = () => box.open ? atisOpen.add(a.icao) : atisOpen.delete(a.icao);
+  }
+}
+if (location.protocol === "https:") $("server").value = "wss://" + location.host;
+
 $("go").onclick = () => {
   if (ws) { ws.onclose = null; ws.close(); }
   ws = new WebSocket($("server").value);
@@ -101,7 +119,7 @@ $("go").onclick = () => {
       callsign: "R" + Math.random().toString(36).slice(2, 10)}));
     $("status").textContent = "Connected";
   };
-  ws.onmessage = e => { const m = JSON.parse(e.data); if (m.type === "traffic") show(m.list); };
-  ws.onclose = () => { $("status").textContent = "Not connected"; show([]); };
+  ws.onmessage = e => { const m = JSON.parse(e.data); if (m.type === "traffic") { show(m.list); showAtis(m.atis || []); } };
+  ws.onclose = () => { $("status").textContent = "Not connected"; show([]); showAtis([]); };
 };
 </script>
