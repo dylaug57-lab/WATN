@@ -89,7 +89,7 @@ class App:
         self.l_com.pack(side="right", padx=6)
 
         body = tk.Frame(r, bg=BG)
-        body.pack(fill="both", expand=True, padx=6, pady=(0, 6))
+        body.pack(fill="both", expand=True, padx=6, pady=(0, 20))
         left = tk.Frame(body, bg=BG, width=200)
         left.pack(side="left", fill="y")
         left.pack_propagate(False)
@@ -117,6 +117,12 @@ class App:
         self.entry.bind("<Return>", self.send_chat)
         st.configure("TSizegrip", background=BG)
         ttk.Sizegrip(r).place(relx=1, rely=1, anchor="se")
+        try:
+            with open(os.path.join(folder, "version.txt")) as f:
+                version = f.read().strip()
+        except OSError:
+            version = "1"
+        tk.Label(r, text="V" + version).place(relx=1, rely=1, x=-18, anchor="se")
 
     def title_bar(self):
         """Our own dark blue title bar, used in place of the white Windows one."""

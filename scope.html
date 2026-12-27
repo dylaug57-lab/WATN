@@ -19,6 +19,7 @@ input,select,button{background:#000;color:inherit;border:1px solid #1f4a4f;paddi
 .leaflet-tooltip.wp{background:none;border:0;box-shadow:none;color:#ddd;font:10px Consolas,monospace;padding:0}
 .leaflet-tooltip.wp::before{display:none}
 #card{display:none;position:fixed;right:10px;top:100px;z-index:1000;width:260px;padding:10px;background:#0d2427;border:1px solid #2f8f88;white-space:pre-wrap;overflow-wrap:anywhere}
+#ver{position:fixed;right:6px;bottom:4px;z-index:1000;color:#8aa}
 </style>
 <header>
 <input id="server" value="ws://localhost:8765" size="20">
@@ -37,6 +38,7 @@ input,select,button{background:#000;color:inherit;border:1px solid #1f4a4f;paddi
 <div id="map"></div>
 <div id="card"><div id="info"></div><button id="close">Close</button></div>
 <div id="log"></div>
+<div id="ver">V1</div>
 <input id="text" placeholder="Message on your frequency, or click an aircraft for a private one">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
