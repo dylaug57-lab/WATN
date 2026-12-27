@@ -1,5 +1,7 @@
 """WATN relay server. Passes messages between pilots and controllers."""
-import asyncio, json
+import asyncio, json, os, re, urllib.parse, urllib.request
+from websockets.datastructures import Headers
+from websockets.http11 import Response
 from websockets.asyncio.server import serve, broadcast
 
 clients = {}  # websocket -> info
@@ -64,9 +66,47 @@ async def traffic():
         await asyncio.sleep(0.25)
 
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+PAGES = {"/": "scope.html", "/scope.html": "scope.html", "/radar.html": "radar.html", "/atc.html": "atc.html"}
+
+
+def reply(status, reason, body, kind="text/plain"):
+    headers = Headers([("Content-Type", kind + "; charset=utf-8"),
+                       ("Content-Length", str(len(body))), ("Connection", "close")])
+    return Response(status, reason, headers, body)
+
+
+def get_metar(code):
+    url = "https://aviationweather.gov/api/data/metar?ids=" + code
+    req = urllib.request.Request(url, headers={"User-Agent": "WATN"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return r.read().strip()
+
+
+async def web(connection, request):
+    """Answer ordinary browser visits. Returning None carries on as a WebSocket."""
+    if request.headers.get("Upgrade", "").lower() == "websocket":
+        return None
+    url = urllib.parse.urlsplit(request.path)
+    if url.path == "/metar":
+        code = urllib.parse.parse_qs(url.query).get("ids", [""])[0].upper()
+        if not re.fullmatch("[A-Z0-9]{4}", code):
+            return reply(400, "Bad Request", b"Bad airport code")
+        try:
+            return reply(200, "OK", await asyncio.to_thread(get_metar, code))
+        except OSError:
+            return reply(502, "Bad Gateway", b"Weather service unavailable")
+    name = PAGES.get(url.path)
+    if name and os.path.isfile(os.path.join(HERE, name)):
+        with open(os.path.join(HERE, name), "rb") as f:
+            return reply(200, "OK", f.read(), "text/html")
+    return reply(404, "Not Found", b"Page not found")
+
+
 async def main():
-    async with serve(handler, "0.0.0.0", 8765):
-        print("WATN server running on port 8765")
+    port = int(os.environ.get("PORT", 8765))  # Render sets PORT
+    async with serve(handler, "0.0.0.0", port, process_request=web):
+        print(f"WATN server running on port {port}", flush=True)
         await traffic()
 
 
