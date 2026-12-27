@@ -1,0 +1,115 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WATN ATC Scope</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+html,body{height:100%;margin:0;background:#050b0c;color:#d8eeee;font:13px Consolas,monospace}
+body{display:flex;flex-direction:column}
+header{padding:6px;background:#0d2427}
+input,select,button{background:#000;color:inherit;border:1px solid #1f4a4f;padding:4px;font:inherit}
+#map{flex:1;background:#050b0c}
+#log{height:110px;overflow:auto;padding:4px 8px;white-space:pre-wrap;color:#e8e840;background:#000}
+.leaflet-tooltip.tag{background:none;border:0;box-shadow:none;color:#6f9;white-space:pre;font:12px Consolas,monospace}
+.leaflet-tooltip.tag::before{display:none}
+.leaflet-tooltip.twy{background:none;border:0;box-shadow:none;color:#e8e840;padding:0}
+.leaflet-tooltip.twy::before{display:none}
+</style>
+<header>
+<input id="server" value="ws://localhost:8765" size="20">
+<input id="call" placeholder="EGCC_TWR" size="10">
+<input id="freq" placeholder="118.625" size="8">
+<select id="fac"><option>Tower</option><option>Ground</option><option>Approach/Departure</option><option>Center</option></select>
+<button id="go">Connect</button>
+<input id="icao" placeholder="Airport, e.g. EGCC" size="16">
+<button id="load">Load airport</button>
+</header>
+<div id="map"></div>
+<div id="log"></div>
+<input id="text" placeholder="Message on your frequency, or click an aircraft for a private one">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const map = L.map("map").setView([53.354, -2.275], 14);
+map.attributionControl.addAttribution("Airport data &copy; OpenStreetMap contributors");
+const airport = L.layerGroup().addTo(map), traffic = L.layerGroup().addTo(map);
+let ws, freq;
+function log(t) { $("log").textContent += t + "\n"; $("log").scrollTop = 1e9; }
+function textEl(t) { const s = document.createElement("span"); s.textContent = t; return s; }
+
+$("load").onclick = async () => {
+  const code = $("icao").value.trim().toUpperCase();
+  if (!/^[A-Z0-9]{4}$/.test(code)) return log("Enter a 4-letter airport code.");
+  log("Loading " + code + "...");
+  const q = `[out:json][timeout:25];nwr["aeroway"="aerodrome"]["icao"="${code}"]->.a;` +
+    `way(around.a:3000)["aeroway"~"^(runway|taxiway|apron)$"];out geom;`;
+  try {
+    const r = await fetch("https://overpass-api.de/api/interpreter",
+      {method: "POST", body: new URLSearchParams({data: q})});
+    if (!r.ok) throw new Error("map service busy (" + r.status + "), try again shortly");
+    const ways = (await r.json()).elements;
+    if (!ways.length) return log("No taxiway data found for " + code);
+    airport.clearLayers();
+    const all = [], named = new Set();
+    for (const w of ways) {
+      const pts = w.geometry.map(g => [g.lat, g.lon]), kind = w.tags.aeroway;
+      all.push(...pts);
+      const line = kind === "apron"
+        ? L.polygon(pts, {color: "#1f4a4f", weight: 1})
+        : L.polyline(pts, {color: kind === "runway" ? "#aaa" : "#2f8f88", weight: kind === "runway" ? 9 : 3});
+      line.addTo(airport);
+      const name = w.tags.ref;
+      if (name && !named.has(name)) {
+        named.add(name);
+        line.bindTooltip(textEl(name), {permanent: true, direction: "center", className: "twy"});
+      }
+    }
+    map.fitBounds(all);
+    log(code + " loaded.");
+  } catch (e) { log("Could not load airport: " + e.message); }
+};
+
+function show(list) {
+  traffic.clearLayers();
+  for (const a of list) {
+    const p = a.pos || {}, plan = a.plan || {};
+    if (p.lat == null || p.lon == null) continue;
+    const mine = a.freqs[0] === freq;
+    const tag = a.modec
+      ? `${a.callsign} ${a.aircraft || ""}\n${Math.round(p.alt || 0)}ft ${Math.round(p.gs || 0)}kt ${plan.arrival || ""}`
+      : a.callsign;
+    L.circleMarker([p.lat, p.lon], {radius: a.ident ? 10 : 5, color: a.ident ? "#ffd23f" : mine ? "#6f9" : "#888"})
+      .bindTooltip(textEl(tag), {permanent: true, direction: "right", className: "tag"})
+      .on("click", () => { $("text").value = `.msg ${a.callsign} `; $("text").focus(); })
+      .addTo(traffic);
+  }
+}
+
+if (location.protocol === "https:")
+  $("server").value = "wss://" + location.host + "/" + location.search;
+$("go").onclick = () => {
+  freq = Math.round(parseFloat($("freq").value) * 1000) / 1000;
+  if (!$("call").value.trim() || !freq) return log("Enter a callsign and frequency.");
+  if (ws) { ws.onclose = null; ws.close(); }
+  ws = new WebSocket($("server").value);
+  ws.onopen = () => ws.send(JSON.stringify({type: "hello", role: "atc",
+    callsign: $("call").value.trim(), freq, facility: $("fac").value}));
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.type === "traffic") show(m.list);
+    if (m.type === "chat") log(`${m.from}${m.to ? " (private)" : ""}: ${m.text}`);
+    if (m.type === "server") log("SERVER: " + m.text);
+  };
+  ws.onclose = () => { log("Disconnected."); show([]); };
+};
+
+$("text").onkeydown = e => {
+  const v = e.target.value.trim();
+  if (e.key !== "Enter" || !v) return;
+  if (!ws || ws.readyState !== 1) return log("Press Connect first.");
+  const p = v.match(/^\.msg (\S+) (.+)/);
+  ws.send(JSON.stringify({type: "chat", freq, to: p ? p[1].toUpperCase() : null, text: p ? p[2] : v}));
+  log("You: " + v);
+  e.target.value = "";
+};
+</script>
