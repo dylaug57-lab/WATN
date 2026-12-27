@@ -291,7 +291,10 @@ $("ametar").onclick = async () => {
   } catch (e) { log("METAR unavailable"); }
 };
 
-$("go").onclick = () => {
+let welcomed = false, tries = 0, retry = null;  // for reconnecting after a drop
+$("go").onclick = () => { welcomed = false; tries = 0; connectScope(); };
+function connectScope() {
+  clearTimeout(retry);
   freq = Math.round(parseFloat($("freq").value) * 1000) / 1000;
   if (!$("call").value.trim() || !freq) return log("Enter a callsign and frequency.");
   if (ws) { ws.onclose = null; ws.close(); }
@@ -305,10 +308,20 @@ $("go").onclick = () => {
     const m = JSON.parse(e.data);
     if (m.type === "traffic") show(m.list);
     if (m.type === "chat") log(`${m.from}${m.to ? " (private)" : ""}: ${m.text}`);
-    if (m.type === "server") log("SERVER: " + m.text);
+    if (m.type === "server") {
+      log("SERVER: " + m.text);
+      if (m.text === "Welcome to WATN.") { welcomed = true; tries = 0; }
+    }
   };
-  ws.onclose = () => { log("Disconnected."); show([]); };
-};
+  ws.onclose = e => {
+    log(`Disconnected (code ${e.code}${e.reason ? ": " + e.reason : ""}).`);
+    show([]);
+    if (welcomed && tries < 10) {
+      log(`Reconnecting in 5 seconds (try ${++tries} of 10)...`);
+      retry = setTimeout(connectScope, 5000);
+    }
+  };
+}
 
 let audio, talking = false, next = 0;
 async function startAudio() {
