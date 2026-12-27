@@ -23,10 +23,12 @@ aside{top:76px;left:10px;width:200px;max-height:45%;overflow:auto}
 @media(max-width:600px){header{top:80px;left:10px}aside{top:auto;bottom:24px;max-height:25%}#card{bottom:auto;top:180px}}
 #atis summary{padding:7px 4px;cursor:pointer;color:#ffd23f}
 #atis p{margin:0 4px 8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.plane.mine{color:#ff7a3d;font-size:30px}
+#atc p{margin:4px}
 </style>
 <div id="map"></div>
-<header class="panel"><b>WATN Radar</b><span id="status">Not connected</span><input id="server" value="ws://localhost:8765"><button id="go">Connect</button></header>
-<aside class="panel"><input id="search" placeholder="Search callsign"><div id="list"></div><div id="atis"></div></aside>
+<header class="panel"><b>WATN Radar</b><span id="status">Not connected</span><input id="mine" placeholder="Your callsign" size="12"><button id="me">Find me</button><input id="server" value="ws://localhost:8765"><button id="go">Connect</button></header>
+<aside class="panel"><b>ATC Online</b><div id="atc">Not connected</div><br><input id="search" placeholder="Search callsign"><div id="list"></div><div id="atis"></div></aside>
 <div id="card" class="panel"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
@@ -48,6 +50,29 @@ function pick(a) {
   selected = a.callsign;
   if (a.pos && a.pos.lat != null) map.setView([a.pos.lat, a.pos.lon], Math.max(map.getZoom(), 9));
   show(pilots);
+}
+
+let following = true;
+const myCall = () => $("mine").value.trim().toUpperCase();
+try { $("mine").value = localStorage.getItem("watnCallsign") || ""; } catch (e) {}
+function findMe() {
+  following = true;
+  try { localStorage.setItem("watnCallsign", myCall()); } catch (e) {}
+  if (!myCall()) return;
+  selected = myCall();
+  show(pilots);
+  const me = pilots.find(a => a.callsign === selected);
+  if (me && me.pos && me.pos.lat != null) map.setView([me.pos.lat, me.pos.lon], Math.max(map.getZoom(), 9));
+  else $("status").textContent = selected + " not seen yet";
+}
+$("me").onclick = findMe;
+$("mine").onchange = findMe;
+map.on("dragstart", () => following = false);
+
+function showAtc(list) {
+  $("atc").replaceChildren();
+  if (!list.length) add($("atc"), "p", "No controllers online");
+  for (const c of list) add($("atc"), "p", `${c.callsign}  ${Number(c.freq).toFixed(3)}  ${c.facility}`);
 }
 
 function show(list) {
@@ -79,7 +104,7 @@ function show(list) {
     if (!has) continue;
     seen.add(a.callsign);
     const icon = L.divIcon({iconSize: [24, 24], html:
-      `<div class="plane${a.ident ? " ident" : ""}" style="transform:rotate(${deg}deg)">\u25b2</div>`});
+      `<div class="plane${a.callsign === myCall() ? " mine" : ""}${a.ident ? " ident" : ""}" style="transform:rotate(${deg}deg)">\u25b2</div>`});
     if (!marks[a.callsign]) {
       const label = document.createElement("span");
       label.textContent = a.callsign;
@@ -87,7 +112,12 @@ function show(list) {
         .bindTooltip(label, {permanent: true, offset: [12, 0], direction: "right"});
     } else marks[a.callsign].setLatLng([p.lat, p.lon]).setIcon(icon);
     marks[a.callsign].off("click").on("click", () => pick(a));
-    if (!followed) { map.setView([p.lat, p.lon], 9); followed = true; }
+    if (a.callsign === myCall() && following) {
+      map.setView([p.lat, p.lon], followed ? map.getZoom() : 9);
+      followed = true;
+      $("status").textContent = "Following " + a.callsign;
+    }
+    if (!followed && !myCall()) { map.setView([p.lat, p.lon], 9); followed = true; }
   }
   for (const c in marks) if (!seen.has(c)) { marks[c].remove(); delete marks[c]; }
 }
@@ -119,7 +149,9 @@ $("go").onclick = () => {
       callsign: "R" + Math.random().toString(36).slice(2, 10)}));
     $("status").textContent = "Connected";
   };
-  ws.onmessage = e => { const m = JSON.parse(e.data); if (m.type === "traffic") { show(m.list); showAtis(m.atis || []); } };
-  ws.onclose = () => { $("status").textContent = "Not connected"; show([]); showAtis([]); };
+  ws.onmessage = e => { const m = JSON.parse(e.data); if (m.type === "traffic") { show(m.list); showAtis(m.atis || []); }
+    if (m.type === "controllers") showAtc(m.list); };
+  ws.onclose = () => { $("status").textContent = "Not connected"; show([]); showAtis([]); $("atc").textContent = "Not connected"; };
 };
+$("go").onclick();  // connect as soon as the page opens
 </script>
