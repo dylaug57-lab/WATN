@@ -1,7 +1,5 @@
 """WATN relay server. Passes messages between pilots and controllers."""
-import asyncio, json, os, re, urllib.request
-from pathlib import Path
-from urllib.parse import urlsplit, parse_qs
+import asyncio, json
 from websockets.asyncio.server import serve, broadcast
 
 clients = {}  # websocket -> info
@@ -15,42 +13,6 @@ def roster():
 
 def note(text):
     return json.dumps({"type": "server", "text": text})
-
-
-KEY = os.environ.get("WATN_KEY", "")  # password needed to connect
-HERE = Path(__file__).parent
-
-
-def fetch_metar(code):
-    req = urllib.request.Request("https://aviationweather.gov/api/data/metar?ids=" + code,
-                                 headers={"User-Agent": "WATN"})
-    with urllib.request.urlopen(req, timeout=10) as r:
-        return r.read().decode(errors="replace").strip()
-
-
-async def web(connection, request):
-    """Serve the radar and scope pages, and check the password on app connections."""
-    url = urlsplit(request.path)
-    if request.headers.get("Upgrade", "").lower() == "websocket":
-        if KEY and parse_qs(url.query).get("key") != [KEY]:
-            return connection.respond(403, "Wrong or missing key\n")
-        return None
-    name = url.path.strip("/") or "radar.html"
-    if name == "metar":
-        query = parse_qs(url.query)
-        code = query.get("ids", [""])[0].upper()
-        if (KEY and query.get("key") != [KEY]) or not re.fullmatch("[A-Z0-9]{4}", code):
-            return connection.respond(403, "Not allowed\n")
-        try:
-            return connection.respond(200, await asyncio.to_thread(fetch_metar, code))
-        except Exception:
-            return connection.respond(502, "Weather service unavailable\n")
-    if name not in ("radar.html", "scope.html") or not (HERE / name).is_file():
-        return connection.respond(404, "Not found\n")
-    response = connection.respond(200, (HERE / name).read_text(encoding="utf-8"))
-    del response.headers["Content-Type"]
-    response.headers["Content-Type"] = "text/html; charset=utf-8"
-    return response
 
 
 async def handler(ws):
@@ -69,14 +31,10 @@ async def handler(ws):
         await ws.send(note("Welcome to WATN."))
         broadcast(clients, roster())
         async for raw in ws:
-            if isinstance(raw, bytes):  # voice, sent on COM1 or the controller's frequency
-                if me["role"] != "radar" and me["freqs"] and len(raw) <= 3200:
-                    broadcast([w for w, c in clients.items() if w is not ws and me["freqs"][0] in c["freqs"]],
-                              call.ljust(12).encode("ascii", "replace")[:12] + raw)
-                continue
             m = json.loads(raw)
             if m["type"] == "position":
-                me.update(pos=m.get("pos"), modec=m.get("modec"), ident=m.get("ident"))
+                me.update(pos=m.get("pos"), modec=m.get("modec"), ident=m.get("ident"),
+                          squawk=str(m.get("squawk") or "")[:4])
                 me["freqs"] = [round(float(f), 3) for f in m["freqs"]]
             elif m["type"] == "plan":
                 me["plan"] = m["plan"]
@@ -98,7 +56,7 @@ async def handler(ws):
 
 async def traffic():
     """Send every pilot's latest data to the radar pages once a second."""
-    keys = ("callsign", "aircraft", "selcal", "plan", "freqs", "pos", "modec", "ident", "aircraft", "airline")
+    keys = ("callsign", "aircraft", "selcal", "plan", "freqs", "pos", "modec", "ident", "aircraft", "airline", "squawk")
     while True:
         out = json.dumps({"type": "traffic", "list": [
             {k: c.get(k) for k in keys} for c in clients.values() if c["role"] == "pilot"]})
@@ -107,9 +65,8 @@ async def traffic():
 
 
 async def main():
-    port = int(os.environ.get("PORT", 8765))
-    async with serve(handler, "0.0.0.0", port, process_request=web):
-        print(f"WATN server running on port {port}")
+    async with serve(handler, "0.0.0.0", 8765):
+        print("WATN server running on port 8765")
         await traffic()
 
 

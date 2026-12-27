@@ -10,7 +10,8 @@ header{padding:6px;background:#0d2427}
 input,select,button{background:#000;color:inherit;border:1px solid #1f4a4f;padding:4px;font:inherit}
 #map{flex:1;background:#050b0c}
 #log{height:110px;overflow:auto;padding:4px 8px;white-space:pre-wrap;color:#e8e840;background:#000}
-.leaflet-tooltip.tag{background:none;border:0;box-shadow:none;color:#6f9;white-space:pre;font:12px Consolas,monospace}
+.leaflet-tooltip.tag{background:none;border:0;box-shadow:none;color:#888;white-space:pre;font:12px Consolas,monospace}
+.leaflet-tooltip.tag.modec{color:#6f9}
 .leaflet-tooltip.tag::before{display:none}
 .leaflet-tooltip.twy{background:none;border:0;box-shadow:none;color:#e8e840;padding:0}
 .leaflet-tooltip.twy::before{display:none}
@@ -28,6 +29,7 @@ input,select,button{background:#000;color:inherit;border:1px solid #1f4a4f;paddi
 <input id="icao" placeholder="Airport, e.g. EGCC" size="16">
 <button id="load">Load airport</button>
 <button id="ptt">Hold to talk (Right Ctrl)</button>
+<button id="hdgtool">Heading tool</button> <b id="hdgout"></b>
 </header>
 <header><label><input type="checkbox" id="nav"> Radar data (waypoints and airports)</label>
 <input id="fixes" type="file" title="Optional: newer earth_fix.dat file">
@@ -89,6 +91,7 @@ function card() {
   const hdg = p.hdg == null ? "-" : String((Math.round(p.hdg * 180 / Math.PI) + 359) % 360 + 1).padStart(3, "0") + "\u00b0";
   $("info").textContent = [
     `Callsign: ${plan.callsign || a.callsign}`,
+    `Squawk:   ${a.squawk || "-"}`,
     `Aircraft: ${plan.aircraft || a.aircraft || "-"}`,
     `Heading:  ${hdg} (live)`,
     `From:     ${plan.departure || "-"}`,
@@ -100,20 +103,68 @@ $("close").onclick = () => { selected = null; card(); };
 function show(list) {
   latest = list;
   card();
+  drawHeading();
   traffic.clearLayers();
   for (const a of list) {
     const p = a.pos || {}, plan = a.plan || {};
     if (p.lat == null || p.lon == null) continue;
-    const mine = a.freqs[0] === freq;
+    const sq = `SQ ${a.squawk || "----"}`;
     const tag = a.modec
-      ? `${a.callsign} ${a.aircraft || ""}\n${Math.round(p.alt || 0)}ft ${Math.round(p.gs || 0)}kt ${plan.arrival || ""}`
-      : a.callsign;
-    L.circleMarker([p.lat, p.lon], {radius: a.ident ? 10 : 5, color: a.ident ? "#ffd23f" : mine ? "#6f9" : "#888"})
-      .bindTooltip(textEl(tag), {permanent: true, direction: "right", className: "tag"})
-      .on("click", () => { selected = a.callsign; card(); $("text").value = `.msg ${a.callsign} `; $("text").focus(); })
+      ? `${a.callsign} ${a.aircraft || ""}\n${sq}\n${Math.round(p.alt || 0)}ft ${Math.round(p.gs || 0)}kt ${plan.arrival || ""}`
+      : `${a.callsign}\n${sq}`;
+    L.circleMarker([p.lat, p.lon], {radius: a.ident ? 10 : 5, color: a.ident ? "#ffd23f" : a.modec ? "#6f9" : "#888"})
+      .bindTooltip(textEl(tag), {permanent: true, direction: "right", className: a.modec ? "tag modec" : "tag"})
+      .on("click", () => { if (measuring) return; selected = a.callsign; card(); $("text").value = `.msg ${a.callsign} `; $("text").focus(); })
       .addTo(traffic);
   }
 }
+
+// Heading tool: click an aircraft or a point, then click where you want it to go.
+const headingLayer = L.layerGroup().addTo(map);
+let measuring = false, from = null, to = null, fixed = false;
+function startPoint() {
+  if (typeof from !== "string") return from;
+  const p = (latest.find(a => a.callsign === from) || {}).pos;
+  return p && p.lat != null ? L.latLng(p.lat, p.lon) : null;
+}
+function drawHeading() {
+  headingLayer.clearLayers();
+  const a = from && startPoint();
+  $("hdgout").textContent = measuring && !a ? "Click a start point" : "";
+  if (!a || !to) return;
+  const r = Math.PI / 180, dLon = (to.lng - a.lng) * r;
+  const y = Math.sin(dLon) * Math.cos(to.lat * r);
+  const x = Math.cos(a.lat * r) * Math.sin(to.lat * r) - Math.sin(a.lat * r) * Math.cos(to.lat * r) * Math.cos(dLon);
+  const deg = (Math.round(Math.atan2(y, x) / r) + 359) % 360 + 1;
+  const text = `${String(deg).padStart(3, "0")}\u00b0T  ${(map.distance(a, to) / 1852).toFixed(1)} NM`;
+  L.polyline([a, to], {color: "#fff", weight: 2, dashArray: "6 4", interactive: false}).addTo(headingLayer);
+  $("hdgout").textContent = text;
+}
+function setTool(on) {
+  measuring = on;
+  from = to = null;
+  fixed = false;
+  $("hdgtool").style.background = on ? "#2f8f88" : "";
+  map.getContainer().style.cursor = on ? "crosshair" : "";
+  drawHeading();
+}
+$("hdgtool").onclick = () => setTool(!measuring);
+addEventListener("keydown", e => { if (e.key === "Escape") setTool(false); });
+map.on("click", e => {
+  if (!measuring) return;
+  if (!from || fixed) {
+    const near = latest.find(a => a.pos && a.pos.lat != null &&
+      map.latLngToContainerPoint([a.pos.lat, a.pos.lon]).distanceTo(e.containerPoint) < 15);
+    from = near ? near.callsign : e.latlng;
+    to = null;
+    fixed = false;
+  } else {
+    to = e.latlng;
+    fixed = true;
+  }
+  drawHeading();
+});
+map.on("mousemove", e => { if (from && !fixed) { to = e.latlng; drawHeading(); } });
 
 if (location.protocol === "https:")
   $("server").value = "wss://" + location.host + "/" + location.search;
