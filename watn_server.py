@@ -1,5 +1,5 @@
 """WATN relay server. Passes messages between pilots and controllers."""
-import asyncio, json, os, re, urllib.request
+import asyncio, hmac, json, os, re, urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, quote
 from websockets.asyncio.server import serve, broadcast
@@ -69,15 +69,58 @@ async def web(connection, request):
     return response
 
 
+ADMIN = os.environ.get("WATN_ADMIN", "")  # password for giving out ratings
+HOME = {"EGLC", "EGPH", "EICK", "EGGP"}
+# rating: (positions allowed, only at the four home airports?)
+RATINGS = {"S1": ({"DEL", "GND"}, True), "S2": ({"DEL", "GND"}, False),
+           "S3": ({"DEL", "GND", "TWR"}, True), "C1": ({"DEL", "GND", "TWR", "APP", "DEP"}, False)}
+ROLES_FILE = HERE / "roles.json"
+roles = dict(p.strip().split(":", 1) for p in os.environ.get("WATN_ROLES", "").split(",") if ":" in p)
+if ROLES_FILE.is_file():
+    roles.update(json.loads(ROLES_FILE.read_text()))
+
+
+def refusal(wid, callsign):
+    """Return why this WID may not open this position, or None if it may."""
+    rating = roles.get(wid, "S1")
+    positions, home_only = RATINGS.get(rating, RATINGS["S1"])
+    parts = callsign.split("_")
+    airport, position = parts[0], parts[-1]
+    at_airport = airport in HOME if home_only else len(airport) == 4 and airport.startswith("EG")
+    if len(parts) > 1 and position in positions and at_airport:
+        return None
+    where = ", ".join(sorted(HOME)) if home_only else "UK airports"
+    return f"Your rating is {rating}: you can open {', '.join(sorted(positions))} at {where}."
+
+
+async def assign(ws, request):
+    wid, rating = str(request.get("wid", "")).strip(), request.get("role")
+    if not ADMIN or not hmac.compare_digest(str(request.get("password", "")).encode(), ADMIN.encode()):
+        await asyncio.sleep(2)  # slows down password guessing
+        return await ws.send(note("Wrong admin password, or WATN_ADMIN is not set on the server."))
+    if not re.fullmatch(r"[\w-]{1,20}", wid) or rating not in RATINGS:
+        return await ws.send(note("Check the WID and rating."))
+    roles[wid] = rating
+    ROLES_FILE.write_text(json.dumps(roles))
+    saved = ",".join(f"{w}:{r}" for w, r in roles.items())
+    await ws.send(note(f"{wid} is now {rating}. To keep it, set WATN_ROLES in Render to: {saved}"))
+
+
 async def handler(ws):
     try:
         hello = json.loads(await ws.recv())
+        if hello.get("type") == "assign":
+            return await assign(ws, hello)
         call = str(hello["callsign"]).upper()[:12]
         if not call or any(c["callsign"] == call for c in clients.values()):
             await ws.send(note("That callsign is empty or already in use."))
             return
         me = {"callsign": call, "role": hello.get("role", "pilot"), "freqs": []}
         if me["role"] == "atc":
+            why = refusal(str(hello.get("wid", "")).strip(), call)
+            if why:
+                await ws.send(note(why))
+                return
             me.update(freq=round(float(hello["freq"]), 3), facility=str(hello.get("facility", "Center")))
             me["freqs"] = [me["freq"]]
         me.update({k: hello.get(k) for k in ("aircraft", "selcal", "plan", "airline")})

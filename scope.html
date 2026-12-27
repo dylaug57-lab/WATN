@@ -509,3 +509,30 @@ connect = () => {
   applyMode(true);
 };
 </script>
+<dialog id="rating"><form method="dialog">
+<b>Assign a role</b><p></p>
+<label>WID<input id="r_wid" required></label>
+<label>Role<select id="r_role"><option>S1</option><option>S2</option><option>S3</option><option>C1</option></select></label>
+<label>Admin password<input id="r_pass" type="password" required></label>
+<button value="ok">Assign</button> <button value="cancel" formnovalidate>Cancel</button>
+</form></dialog>
+<script>
+// One click signs in; five quick clicks open role assignment
+let clicks = 0, clickTimer;
+$("go").onclick = () => {
+  clicks++;
+  clearTimeout(clickTimer);
+  clickTimer = setTimeout(() => {
+    $(clicks >= 5 ? "rating" : "signin").showModal();
+    clicks = 0;
+  }, 500);
+};
+$("rating").onclose = () => {
+  if ($("rating").returnValue !== "ok") return;
+  const admin = new WebSocket($("server").value);
+  admin.onopen = () => admin.send(JSON.stringify({type: "assign", wid: $("r_wid").value.trim(),
+    role: $("r_role").value, password: $("r_pass").value}));
+  admin.onmessage = e => { log("SERVER: " + JSON.parse(e.data).text); $("r_pass").value = ""; };
+  admin.onerror = () => log("Could not reach the server.");
+};
+</script>
