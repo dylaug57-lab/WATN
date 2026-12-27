@@ -1,8 +1,9 @@
 """WATN Pilot Client for Microsoft Flight Simulator (Windows)."""
-import ctypes, json, os, re, sys, queue, threading, time, webbrowser, datetime
+import json, os, re, queue, threading, time, webbrowser, datetime
 import urllib.error, urllib.parse, urllib.request
 import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog
+from ctypes.wintypes import DWORD
+from tkinter import ttk, messagebox
 from websockets.sync.client import connect
 
 try:
@@ -11,22 +12,9 @@ except ImportError:
     SimConnect = None
 
 CFG = os.path.join(os.path.expanduser("~"), ".watn_pilot.json")
-BG, PANEL, FG, CYAN, YELLOW, ACCENT = "#0b1a3a", "#061027", "#dbe6ff", "#6fb4ff", "#e8e840", "#1f4fb0"
-BTN = "#132a5c"
-UI, MONO = ("Bahnschrift", 9), ("Consolas", 10)
-
-
-def read_simbrief(data):
-    """Pick out the fields the WATN Scope and radar show."""
-    general, aircraft = data.get("general") or {}, data.get("aircraft") or {}
-    plan = {"departure": (data.get("origin") or {}).get("icao_code"),
-            "arrival": (data.get("destination") or {}).get("icao_code"),
-            "aircraft": aircraft.get("icaocode") or aircraft.get("icao_code"),
-            "altitude": general.get("initial_altitude"),
-            "route": general.get("route")}
-    if not (plan["departure"] and plan["arrival"]):
-        raise ValueError("SimBrief sent no flight plan")
-    return {k: str(v) for k, v in plan.items() if v}
+BG, PANEL, FG, CYAN, YELLOW, TEAL = "#0f1720", "#18232f", "#e8eef4", "#4fd1c5", "#f6c453", "#0f766e"
+MUTED, GREEN, RED, BTN = "#8ba0b4", "#4ade80", "#dc2626", "#243445"
+UI, MONO = ("Segoe UI", 10), ("Consolas", 10)
 
 
 class App:
@@ -34,7 +22,7 @@ class App:
         self.root, self.q, self.ws = root, queue.Queue(), None
         self.cfg = {"server": "ws://localhost:8765", "website": "", "callsign": "N925RC",
                     "name": "", "plan": {},
-                    "simbrief": "", "aircraft": "", "selcal": ""}
+                    "wid": "", "aircraft": "", "selcal": ""}
         try:
             with open(CFG) as f:
                 self.cfg.update(json.load(f))
@@ -42,6 +30,7 @@ class App:
             pass
         self.sim = {"com1": 122.800, "com2": 121.500}
         self.sim_ok = False
+        self.tunes = queue.Queue()
         self.mode_c = False
         self.ident_until = 0
         self.traffic = self.voice = None
@@ -53,112 +42,110 @@ class App:
         self.tick()
         self.log("Set your server address in Settings, then press Connect.")
 
-    def button(self, parent, text, cmd, width=10, bg=BTN, fg=FG):
-        b = tk.Button(parent, text=text, command=cmd, width=width, bg=bg, fg=fg, font=UI,
-                      activebackground=ACCENT, activeforeground="white", relief="solid", bd=1)
-        b.pack(side="left", padx=3)
+    def button(self, parent, text, cmd, bg=BTN, side="left"):
+        b = tk.Button(parent, text=text, command=cmd, bg=bg, fg=FG, font=UI, relief="flat", bd=0,
+                      padx=14, pady=6, cursor="hand2", activebackground=TEAL, activeforeground="white")
+        b.pack(side=side, padx=(0, 8))
         return b
+
+    def label(self, parent, text="", fg=FG, size=10, bold=False, **pack):
+        widget = tk.Label(parent, text=text, bg=parent["bg"], fg=fg,
+                          font=("Segoe UI", size, "bold" if bold else "normal"))
+        widget.pack(**pack)
+        return widget
 
     def build(self):
         r = self.root
         r.title("WATN Pilot Client")
-        folder = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-        try:
-            r.iconbitmap(default=os.path.join(folder, "logo.ico"))
-        except tk.TclError:
-            pass  # no logo file, keep the standard icon
-        r.geometry("740x290")
-        r.minsize(700, 260)
+        r.geometry("820x500")
+        r.minsize(760, 420)
         r.configure(bg=BG)
-        for option, value in (("*Font", UI), ("*Background", BG), ("*Foreground", FG),
-                              ("*Button.background", BTN), ("*Entry.background", PANEL),
-                              ("*Entry.insertBackground", FG)):
-            r.option_add(option, value)
-        self.title_bar()
-        top = tk.Frame(r, bg=BG)
-        top.pack(fill="x", padx=4, pady=5)
-        self.b_conn = self.button(top, "Connect", self.toggle_connect, bg=ACCENT)
-        self.b_modec = self.button(top, "Standby", self.toggle_modec)
-        self.button(top, "Ident", self.ident)
-        self.button(top, "Flight Plan", self.flight_plan)
-        self.button(top, "Settings", self.settings)
-        self.button(top, "X", self.close, width=2, bg="black", fg="#ff3030")
-        self.l_call = tk.Label(top, text=self.cfg["callsign"], bg=BG, fg=FG, font=("Bahnschrift", 13))
-        self.l_call.pack(side="left", padx=12)
-        self.l_com = tk.Label(top, bg=BG, fg=FG, font=MONO, justify="right")
-        self.l_com.pack(side="right", padx=6)
+        r.protocol("WM_DELETE_WINDOW", self.close)
+
+        head = tk.Frame(r, bg=BG)
+        head.pack(fill="x", padx=14, pady=(12, 6))
+        self.l_call = self.label(head, self.cfg["callsign"], size=20, bold=True, side="left")
+        self.l_net = self.label(head, side="right", padx=(14, 0))
+        self.l_sim = self.label(head, side="right")
+
+        bar = tk.Frame(r, bg=BG)
+        bar.pack(fill="x", padx=14)
+        self.b_conn = self.button(bar, "Connect", self.toggle_connect, bg=TEAL)
+        self.b_modec = self.button(bar, "Transponder: Standby", self.toggle_modec)
+        self.button(bar, "Ident", self.ident)
+        self.button(bar, "Flight plan", self.flight_plan)
+        self.button(bar, "Settings", self.settings, side="right")
+
+        radios = tk.Frame(r, bg=BG)
+        radios.pack(fill="x", padx=14, pady=10)
+        self.l_com = []
+        for title in ("COM1  (you talk here)", "COM2  (listen only)"):
+            box = tk.Frame(radios, bg=PANEL, padx=14, pady=6)
+            box.pack(side="left", fill="x", expand=True, padx=(0, 8))
+            self.label(box, title, fg=MUTED, size=9, anchor="w")
+            self.l_com.append(self.label(box, fg=CYAN, size=18, bold=True, anchor="w"))
 
         body = tk.Frame(r, bg=BG)
-        body.pack(fill="both", expand=True, padx=6, pady=(0, 20))
-        left = tk.Frame(body, bg=BG, width=200)
+        body.pack(fill="both", expand=True, padx=14, pady=(0, 12))
+        left = tk.Frame(body, bg=PANEL, width=250, padx=8, pady=6)
         left.pack(side="left", fill="y")
         left.pack_propagate(False)
-        tk.Label(left, text="Controllers Online:", bg=BG, fg=FG, font=UI).pack()
+        self.label(left, "ATC online", size=11, bold=True, anchor="w")
+        self.label(left, "Right-click a controller to tune", fg=MUTED, size=9, anchor="w")
         st = ttk.Style()
         st.theme_use("clam")
-        st.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=FG, rowheight=17)
-        st.configure("Treeview", font=UI, bordercolor=ACCENT)
-        st.configure("TNotebook", background=BG, bordercolor=ACCENT)
-        st.configure("TNotebook.Tab", background=BTN, foreground=FG, font=UI)
-        st.map("TNotebook.Tab", background=[("selected", ACCENT)])
+        st.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=FG,
+                     rowheight=24, borderwidth=0, font=UI)
+        st.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
         self.tree = ttk.Treeview(left, show="tree")
         self.tree.tag_configure("group", foreground=CYAN)
-        self.tree.pack(fill="both", expand=True)
+        self.tree.pack(fill="both", expand=True, pady=(4, 0))
         self.tree.bind("<Double-1>", self.pick_controller)
+        self.tree.bind("<Button-3>", self.controller_menu)
 
         right = tk.Frame(body, bg=BG)
-        right.pack(side="left", fill="both", expand=True, padx=(6, 0))
-        nb = ttk.Notebook(right)
-        nb.pack(fill="both", expand=True)
-        self.text = tk.Text(nb, bg=PANEL, fg=YELLOW, font=MONO, wrap="word", state="disabled", height=6)
-        nb.add(self.text, text="Messages")
-        self.entry = tk.Entry(right, bg=PANEL, fg="white", insertbackground="white", font=MONO)
-        self.entry.pack(fill="x", pady=(4, 0), ipady=3)
+        right.pack(side="left", fill="both", expand=True, padx=(10, 0))
+        row = tk.Frame(right, bg=BG)
+        row.pack(side="bottom", fill="x", pady=(6, 0))
+        self.button(row, "Send", self.send_chat, bg=TEAL, side="right").pack(padx=(8, 0))
+        self.entry = tk.Entry(row, bg=PANEL, fg=FG, insertbackground=FG, font=UI, relief="flat")
+        self.entry.pack(side="left", fill="x", expand=True, ipady=7)
         self.entry.bind("<Return>", self.send_chat)
-        st.configure("TSizegrip", background=BG)
-        ttk.Sizegrip(r).place(relx=1, rely=1, anchor="se")
-        try:
-            with open(os.path.join(folder, "version.txt")) as f:
-                version = f.read().strip()
-        except OSError:
-            version = "1"
-        tk.Label(r, text="V" + version).place(relx=1, rely=1, x=-18, anchor="se")
+        self.l_hint = self.label(right, fg=MUTED, size=9, side="bottom", anchor="w")
+        self.text = tk.Text(right, bg=PANEL, fg=FG, font=MONO, wrap="word", state="disabled",
+                            relief="flat", padx=10, pady=8, height=8)
+        self.text.pack(fill="both", expand=True)
+        for tag, color in (("server", YELLOW), ("private", "#f0abfc"), ("problem", "#f87171"), ("info", MUTED)):
+            self.text.tag_configure(tag, foreground=color)
 
-    def title_bar(self):
-        """Our own dark blue title bar, used in place of the white Windows one."""
-        if os.name != "nt":
+    def controller_menu(self, event):
+        item = self.tree.identify_row(event.y)
+        values = self.tree.item(item, "values") if item else ""
+        if not values:
             return
-        bar = tk.Frame(self.root, bg=BG)
-        bar.pack(fill="x")
-        for text, color, cmd in (("\u2715", "#ff3030", self.close), ("\u2014", "white", self.root.iconify)):
-            tk.Button(bar, text=text, command=cmd, width=4, bg="black", fg=color, relief="flat", bd=0,
-                      activebackground="#222222", activeforeground=color).pack(side="right", padx=(1, 0))
-        title = tk.Label(bar, text="WATN Pilot Client", bg=BG, fg=FG, anchor="w", padx=8, pady=4)
-        title.pack(side="left", fill="x", expand=True)
+        self.tree.selection_set(item)
+        self.tree.focus(item)
+        call, freq = values[0], float(values[1])
+        menu = tk.Menu(self.root, tearoff=0, bg=PANEL, fg=FG, activebackground=TEAL, font=UI)
+        menu.add_command(label=f"Tune COM1 to {freq:.3f}", command=lambda: self.tune(1, freq))
+        menu.add_command(label=f"Tune COM2 to {freq:.3f}", command=lambda: self.tune(2, freq))
+        menu.add_separator()
+        menu.add_command(label=f"Private message {call}", command=lambda: self.pick_controller(None))
+        menu.tk_popup(event.x_root, event.y_root)
 
-        def grab(e):
-            self.offset = e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y()
-
-        def drag(e):
-            self.root.geometry(f"+{e.x_root - self.offset[0]}+{e.y_root - self.offset[1]}")
-
-        for w in (bar, title):
-            w.bind("<Button-1>", grab)
-            w.bind("<B1-Motion>", drag)
-        self.root.bind("<Map>", lambda e: e.widget is self.root and self.root.after(10, self.hide_frame), add="+")
-
-    def hide_frame(self):
-        """Remove the Windows title bar but keep the taskbar button and minimise."""
-        user32 = ctypes.windll.user32
-        hwnd = user32.GetParent(self.root.winfo_id())
-        style = user32.GetWindowLongW(hwnd, -16)
-        style = style & ~(0x00C00000 | 0x00040000) | 0x00080000 | 0x00020000
-        user32.SetWindowLongW(hwnd, -16, style)
-        user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0027)
+    def tune(self, radio, freq):
+        if self.sim_ok:
+            self.tunes.put((radio, freq))
+        else:
+            self.sim[f"com{radio}"] = freq
+        self.log(f"Tuning COM{radio} to {freq:.3f}")
 
     def log(self, msg):
+        tag = ("problem" if "PROBLEM" in msg or "error" in msg.lower() or "failed" in msg
+               else "private" if "(PRIVATE)" in msg else "server" if msg.startswith("SERVER") else "")
         self.text.config(state="normal")
-        self.text.insert("end", f"[{datetime.datetime.utcnow():%H:%M:%S}] {msg}\n")
+        self.text.insert("end", f"{datetime.datetime.utcnow():%H:%M}z  ", "info")
+        self.text.insert("end", msg + "\n", tag)
         self.text.config(state="disabled")
         self.text.see("end")
 
@@ -191,6 +178,9 @@ class App:
 
     def sim_loop(self):
         """Read aircraft data from MSFS, retrying until the sim is running."""
+        if not SimConnect:
+            self.q.put(("log", "SIM PROBLEM: the SimConnect add-on is not installed for this Python."))
+        shown = None
         while SimConnect:
             try:
                 sm = SimConnect()
@@ -198,13 +188,26 @@ class App:
                 names = {"lat": "PLANE_LATITUDE", "lon": "PLANE_LONGITUDE", "alt": "PLANE_ALTITUDE",
                          "gs": "GROUND_VELOCITY", "hdg": "PLANE_HEADING_DEGREES_TRUE",
                          "pitch": "PLANE_PITCH_DEGREES", "bank": "PLANE_BANK_DEGREES", "ground": "SIM_ON_GROUND",
-                         "com1": "COM_ACTIVE_FREQUENCY:1", "com2": "COM_ACTIVE_FREQUENCY:2",
-                         "squawk": "TRANSPONDER_CODE:1"}
+                         "com1": "COM_ACTIVE_FREQUENCY:1", "com2": "COM_ACTIVE_FREQUENCY:2"}
+                events = {n: sm.map_to_sim_event(f"COM{'' if n == 1 else n}_RADIO_SET_HZ".encode())
+                          for n in (1, 2)}
                 while True:
+                    while not self.tunes.empty():
+                        radio, freq = self.tunes.get()
+                        sm.send_event(events[radio], DWORD(round(freq * 1_000_000)))
                     data = {k: aq.get(v) for k, v in names.items()}
-                    self.q.put(("sim", {k: v for k, v in data.items() if v is not None}))
+                    found = {k: v for k, v in data.items() if v is not None}
+                    if "lat" not in found and shown != "empty":
+                        shown = "empty"
+                        self.q.put(("log", "SIM PROBLEM: the sim is linked but sends no position. Load into a flight."))
+                    if "lat" in found:
+                        self.q.put(("sim", found))
                     time.sleep(0.2)
-            except Exception:
+            except Exception as e:
+                reason = f"{type(e).__name__}: {e}"
+                if reason != shown:
+                    shown = reason
+                    self.q.put(("log", f"SIM PROBLEM: {reason}"))
                 self.q.put(("nosim", None))
                 time.sleep(5)
 
@@ -260,7 +263,12 @@ class App:
             elif kind == "log":
                 self.log(data)
             elif kind == "plan":
-                if data[0] == self.cfg["simbrief"]:
+                if data[0] == self.plan_source():
+                    if data[1].get("aircraft"):
+                        self.cfg["aircraft"] = data[1]["aircraft"]
+                    if data[2] and not self.ws:
+                        self.cfg["callsign"] = data[2].upper()
+                        self.l_call.config(text=self.cfg["callsign"])
                     self.cfg["plan"] = data[1]
                     self.save()
                     self.log("Flight plan loaded:")
@@ -275,20 +283,21 @@ class App:
                 self.l_call.config(fg="#ff4040" if on else FG,
                                    text=self.cfg["callsign"] + (" TX" if on else ""))
         com1, com2 = round(self.sim["com1"], 3), round(self.sim["com2"], 3)
-        self.l_com.config(text=f"COM1: {com1:.3f}\nCOM2: {com2:.3f}")
+        for widget, freq in zip(self.l_com, (com1, com2)):
+            widget.config(text=f"{freq:.3f}")
+        self.l_net.config(text="\u25cf Server connected" if self.ws else "\u25cf Server offline",
+                          fg=GREEN if self.ws else MUTED)
+        self.l_sim.config(text="\u25cf Simulator linked" if self.sim_ok else "\u25cf Waiting for simulator",
+                          fg=GREEN if self.sim_ok else YELLOW)
+        key = self.vm.describe(self.ptt()) if self.voice else None
+        self.l_hint.config(text=(f"Hold {key} to talk. " if key else "Voice is off. ") +
+                                "Type below and press Enter to text.")
         if time.time() - getattr(self, "last_pos", 0) >= 0.25:
             self.last_pos = time.time()
             pos = {k: self.sim[k] for k in ("lat", "lon", "alt", "gs", "hdg", "pitch", "bank", "ground") if k in self.sim}
             self.send({"type": "position", "freqs": [com1, com2], "pos": pos,
-                       "squawk": self.squawk(), "modec": self.mode_c, "ident": time.time() < self.ident_until})
+                       "modec": self.mode_c, "ident": time.time() < self.ident_until})
         self.root.after(50, self.tick)
-
-    def squawk(self):
-        """The sim sends the code as BCD (7000 arrives as 0x7000)."""
-        code = self.sim.get("squawk")
-        if isinstance(code, str):
-            return code  # typed with .squawk
-        return None if code is None else f"{int(code):04X}"
 
     def on_net(self, m):
         if m["type"] == "traffic" and self.traffic:
@@ -301,7 +310,7 @@ class App:
                 if g not in groups:
                     groups[g] = self.tree.insert("", "end", text=g, open=True, tags="group")
                 self.tree.insert(groups[g], "end", text=f"{c['callsign']} - {c['freq']:.3f}",
-                                 values=(c["callsign"],))
+                                 values=(c["callsign"], c["freq"]))
         elif m["type"] == "chat":
             where = "PRIVATE" if m.get("to") else f"{m['freq']:.3f}"
             self.log(f"{m['from']} ({where}): {m['text']}")
@@ -319,11 +328,6 @@ class App:
                 self.sim[p[0][1:]] = float(p[1])
             except ValueError:
                 self.log("Use a number, for example .com1 128.300")
-        elif p[0] == ".squawk" and len(p) == 2 and not self.sim_ok:
-            if not re.fullmatch("[0-7]{4}", p[1]):
-                self.log("A squawk is 4 digits from 0 to 7, for example .squawk 7000")
-                return
-            self.sim["squawk"] = p[1]
         elif p[0] == ".web" and self.cfg["website"].startswith("http"):
             webbrowser.open(self.cfg["website"])
         else:
@@ -354,8 +358,8 @@ class App:
 
     def toggle_modec(self):
         self.mode_c = not self.mode_c
-        self.b_modec.config(text="Mode C" if self.mode_c else "Standby",
-                            bg=ACCENT if self.mode_c else BTN)
+        self.b_modec.config(text="Transponder: Mode C" if self.mode_c else "Transponder: Standby",
+                            bg=TEAL if self.mode_c else BTN)
 
     def ident(self):
         self.ident_until = time.time() + 10
@@ -365,42 +369,73 @@ class App:
         with open(CFG, "w") as f:
             json.dump(self.cfg, f)
 
-    def fetch_plan(self):
-        """Get the latest SimBrief flight plan for the saved ID or username."""
-        user = self.cfg["simbrief"]
-        self.log("Getting your flight plan from SimBrief...")
+    def plan_source(self):
+        return (self.cfg.get("simbrief", ""), self.cfg.get("wid", ""))
+
+    def fetch_simbrief(self):
+        """Get the latest flight plan generated on SimBrief."""
+        source, sid = self.plan_source(), self.cfg["simbrief"]
+        self.log("Importing from SimBrief...")
 
         def work():
             try:
-                key = "userid" if user.isdigit() else "username"
-                url = ("https://www.simbrief.com/api/xml.fetcher.php?"
-                       + urllib.parse.urlencode({key: user, "json": "v2"}))
-                req = urllib.request.Request(url, headers={"User-Agent": "WATNPilot"})
-                with urllib.request.urlopen(req, timeout=15) as r:
-                    self.q.put(("plan", (user, read_simbrief(json.load(r)))))
+                key = "userid" if sid.isdigit() else "username"
+                url = f"https://www.simbrief.com/api/xml.fetcher.php?{key}={urllib.parse.quote(sid)}&json=1"
+                with urllib.request.urlopen(url, timeout=15) as r:
+                    ofp = json.load(r)
+
+                def get(group, name):
+                    value = (ofp.get(group) or {}).get(name)
+                    return value if isinstance(value, str) else ""
+
+                plan = {"departure": get("origin", "icao_code"), "arrival": get("destination", "icao_code"),
+                        "altitude": get("general", "initial_altitude"), "route": get("general", "route"),
+                        "aircraft": get("aircraft", "icaocode")}
+                self.q.put(("plan", (source, plan, get("atc", "callsign"))))
             except urllib.error.HTTPError as e:
-                why = ("check your SimBrief ID and that you have generated a flight plan"
-                       if e.code == 400 else str(e))
-                self.q.put(("log", f"Could not get your flight plan: {why}"))
+                hint = "Check your SimBrief ID and that you have generated a flight." if e.code == 400 else e
+                self.q.put(("log", f"SimBrief import failed. {hint}"))
+            except Exception as e:
+                self.q.put(("log", f"SimBrief import failed: {e}"))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def fetch_plan(self):
+        """Ask the WATN website for the flight plan filed under this WID."""
+        if self.cfg.get("simbrief"):
+            return self.fetch_simbrief()
+        source = self.plan_source()
+        url = self.cfg["website"].rstrip("/")
+        wid = self.cfg.get("wid", "")
+        if not url or not wid:
+            self.log("Enter your website URL and WID in Settings.")
+            return
+        self.log("Getting your flight plan...")
+
+        def work():
+            try:
+                full = f"{url}/api/flightplan?wid={urllib.parse.quote(wid)}"
+                req = urllib.request.Request(full, headers={"User-Agent": "WATNPilot"})
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    plan = json.load(r)
+                if not isinstance(plan, dict):
+                    raise ValueError("unexpected reply")
+                self.q.put(("plan", (source, plan, "")))
             except Exception as e:
                 self.q.put(("log", f"Could not get your flight plan: {e}"))
 
         threading.Thread(target=work, daemon=True).start()
 
     def show_plan(self):
-        for k, v in self.cfg["plan"].items():
+        p = self.cfg["plan"]
+        if not p:
+            self.log("No flight plan loaded. File one on the website first.")
+        for k, v in p.items():
             self.log(f"  {k.title()}: {v}")
 
     def flight_plan(self):
-        user = simpledialog.askstring("SimBrief", "Enter your SimBrief Pilot ID or username:",
-                                      initialvalue=self.cfg["simbrief"], parent=self.root)
-        if user and user.strip():
-            user = user.strip()
-            if user != self.cfg["simbrief"]:
-                self.cfg.update(simbrief=user, plan={})
-                self.save()
-                self.send({"type": "plan", "plan": {}})
-            self.fetch_plan()
+        self.show_plan()
+        self.fetch_plan()
 
     def missing(self):
         return not all(self.cfg.get(k) for k in ("callsign", "aircraft", "selcal"))
@@ -412,7 +447,7 @@ class App:
         win = tk.Toplevel(self.root, bg=BG)
         win.title("Settings")
         win.grab_set()
-        fields = (("callsign", "Callsign *"), ("aircraft", "Aircraft type *"),
+        fields = (("simbrief", "SimBrief Pilot ID"), ("wid", "WATN ID (WID)"), ("callsign", "Callsign *"), ("aircraft", "Aircraft type *"),
                   ("selcal", "SELCAL * (AB-CD)"), ("name", "Your name"),
                   ("airline", "Airline code, e.g. EZY"), ("fsltl", "FSLTL folder"),
                   ("website", "Website URL"), ("server", "Server address"))
@@ -478,6 +513,8 @@ class App:
                                      "I, N, O and 0 are not used.", parent=win)
                 return
             v["selcal"] = f"{code[:2]}-{code[2:]}"
+            if (v["simbrief"], v["wid"]) != self.plan_source():
+                self.cfg["plan"] = {}
             self.capturing = False
             v.update({k: c.get() for k, c in combos.items()}, ptt=chosen[0])
             self.cfg.update(v)
@@ -486,6 +523,7 @@ class App:
             win.destroy()
             self.start_traffic()
             self.start_voice()
+            self.fetch_plan()
 
         tk.Button(win, text="Save", command=ok).grid(row=row, column=1, sticky="e", padx=8, pady=8)
 
