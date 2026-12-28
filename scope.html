@@ -494,7 +494,7 @@ connect = () => {
 };
 setInterval(() => {
   const f = parseFloat($("atisfreq").value);
-  if (f && atis) send({type: "atis", freq: f, text: atis});
+  if (atis) send({type: "atis", freq: f || 0, text: atis});
 }, 5000);
 </script>
 <script>
@@ -566,6 +566,19 @@ async function boundaries() {
   const parts = $("call").value.trim().toUpperCase().split("_");
   const region = {LON: "EGTT", SCO: "EGPX", SHA: "EISN"}[area] || area;
   const sector = [region, ...parts.slice(1, -1)].join("-");
+  if (fac === "Approach/Departure") {
+    try {
+      const csv = await get("https://davidmegginson.github.io/ourairports-data/airports.csv");
+      const m = /^[A-Z]{4}$/.test(area) && csv.match(new RegExp(
+        `^\\d+,"${area}","[^"]*","(?:[^"]|"")*",(-?[\\d.]+),(-?[\\d.]+)`, "m"));
+      if ($("fac").value !== fac) return;
+      outline.clearLayers();
+      if (!m) return log("Airport position not found for " + area + ".");
+      const spot = [+m[1], +m[2]], ring = L.circle(spot, {radius: 55560, color: "#ff3b3b", weight: 2, fillOpacity: 0.08, interactive: false}).addTo(outline);
+      map.fitBounds(ring.getBounds());
+    } catch (e) { log("Could not draw the approach circle."); }
+    return;
+  }
   try {
     const url = fac === "Center" ? RAW + "vatspy-data-project/master/Boundaries.geojson"
       : RAW + `simaware-tracon-project/main/Boundaries/${area}/${area}.json`;

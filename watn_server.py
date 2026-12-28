@@ -1,5 +1,5 @@
 """WATN relay server. Passes messages between pilots and controllers."""
-import asyncio, hmac, json, os, re, urllib.request
+import asyncio, hmac, json, os, re, time, urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, quote
 from websockets.asyncio.server import serve, broadcast
@@ -9,7 +9,7 @@ clients = {}  # websocket -> info
 
 def roster():
     return json.dumps({"type": "controllers", "list": [
-        {k: c[k] for k in ("callsign", "freq", "facility")}
+        {k: c.get(k) for k in ("callsign", "freq", "facility", "name", "rating", "since")}
         for c in clients.values() if c["role"] == "atc"]})
 
 
@@ -158,6 +158,9 @@ async def handler(ws):
                 return
             me.update(freq=round(float(hello["freq"]), 3), facility=str(hello.get("facility", "Center")))
             me["freqs"] = [me["freq"]]
+            words = str(hello.get("name", "")).split()[:3]  # public: first name and initial only
+            me.update(name=(words[0][:20] + (" " + words[-1][0] if len(words) > 1 else "")) if words else "",
+                      rating=roles.get(str(hello.get("wid", "")).strip(), "S1"), since=int(time.time()))
         me.update({k: hello.get(k) for k in ("aircraft", "selcal", "plan", "airline")})
         clients[ws] = me
         await ws.send(note("Welcome to WATN."))
@@ -202,7 +205,13 @@ async def traffic():
     """Send every pilot's latest data to the radar pages once a second."""
     keys = ("callsign", "aircraft", "selcal", "plan", "freqs", "pos", "modec", "ident", "aircraft", "airline")
     while True:
-        out = json.dumps({"type": "traffic", "list": [
+        atis = []
+        for c in clients.values():
+            if c.get("atis"):
+                letter = re.search(r"information ([A-Z])", c["atis"])
+                atis.append({"icao": c["callsign"].split("_")[0], "letter": letter[1] if letter else "",
+                             "text": c["atis"], "by": c["callsign"]})
+        out = json.dumps({"type": "traffic", "atis": atis, "list": [
             {k: c.get(k) for k in keys} for c in clients.values() if c["role"] == "pilot"]})
         broadcast([w for w, c in clients.items() if c["role"] in ("radar", "atc", "pilot")], out)
         for station in [c for c in clients.values() if c.get("atis")]:

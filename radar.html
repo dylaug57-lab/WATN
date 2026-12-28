@@ -139,7 +139,7 @@ function showAtis(list) {
     box.ontoggle = () => box.open ? atisOpen.add(a.icao) : atisOpen.delete(a.icao);
   }
 }
-if (location.protocol === "https:") $("server").value = "wss://" + location.host;
+if (location.protocol === "https:") $("server").value = "wss://" + location.host + "/" + location.search;
 
 $("go").onclick = () => {
   if (ws) { ws.onclose = null; ws.close(); }
@@ -154,4 +154,101 @@ $("go").onclick = () => {
   ws.onclose = () => { $("status").textContent = "Not connected"; show([]); showAtis([]); $("atc").textContent = "Not connected"; };
 };
 $("go").onclick();  // connect as soon as the page opens
+</script>
+<style>
+.atcpill{display:inline-block;transform:translate(-50%,8px);white-space:nowrap;background:#0f766e;color:#fff;
+  border:1px solid #5eead4;border-radius:12px;padding:2px 9px;font:bold 11px "Segoe UI",sans-serif;cursor:pointer}
+.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:#0d2427;color:#e8f4f4}
+.leaflet-popup-content{max-height:300px;overflow:auto;white-space:pre-wrap}
+.leaflet-popup-content h3{margin:0 0 6px;color:#35d0c5}
+</style>
+<script>
+// Show who is controlling: a label at each staffed airport and a shaded sector
+const atcLayer = L.layerGroup().addTo(map), cache = {};
+let roster = [], rosterKey = "";
+const RAW = "https://raw.githubusercontent.com/";
+const fetchOnce = url => cache[url] ||= fetch(url).then(r => r.ok ? r.text() : Promise.reject(r.status));
+map.attributionControl.addAttribution("Sectors: VATSpy and SimAware projects (CC BY-SA 4.0)");
+
+async function airportSpot(code) {
+  const csv = await fetchOnce("https://davidmegginson.github.io/ourairports-data/airports.csv");
+  const m = csv.match(new RegExp(`^\\d+,"${code}","[^"]*","(?:[^"]|"")*",(-?[\\d.]+),(-?[\\d.]+)`, "m"));
+  return m && [+m[1], +m[2]];
+}
+
+async function sectorShape(c) {
+  const parts = c.callsign.split("_"), area = parts[0];
+  const region = {LON: "EGTT", SCO: "EGPX", SHA: "EISN"}[area] || area;
+  if (c.facility === "Center") {
+    const all = JSON.parse(await fetchOnce(RAW + "vatsimnetwork/vatspy-data-project/master/Boundaries.geojson"));
+    const id = [region, ...parts.slice(1, -1)].join("-");
+    return all.features.filter(f => f.properties.id === id);
+  }
+  return JSON.parse(await fetchOnce(RAW + `vatsimnetwork/simaware-tracon-project/main/Boundaries/${area}/${area}.json`));
+}
+
+function details(title, list) {
+  const box = document.createElement("div");
+  add(box, "h3", title);
+  for (const c of list) {
+    const mins = Math.max(0, Math.floor((Date.now() / 1000 - c.since) / 60));
+    add(box, "p", `${c.callsign}  ${Number(c.freq).toFixed(3)}\n${c.name || "Controller"} (${c.rating || "-"})` +
+      `\nOnline ${Math.floor(mins / 60)}h ${mins % 60}m`);
+  }
+  for (const a of JSON.parse(atisSeen).filter(a => list.some(c => c.callsign === a.by)))
+    add(box, "p", `ATIS ${a.letter}: ${a.text}`);
+  return box;
+}
+
+async function drawAtc() {
+  const key = rosterKey;
+  atcLayer.clearLayers();
+  const airports = {};
+  for (const c of roster) {
+    const area = c.callsign.split("_")[0];
+    if (c.facility === "Approach/Departure") {
+      try {
+        const spot = await airportSpot(area);
+        if (key !== rosterKey) return;
+        if (spot) L.circle(spot, {radius: 55560, color: "#ff3b3b", weight: 2, fillOpacity: 0.08})
+          .bindPopup(() => details(c.callsign, [c])).addTo(atcLayer);
+      } catch (e) {}
+    }
+    if (c.facility === "Center") {
+      try {
+        const data = await sectorShape(c);
+        if (key !== rosterKey) return;
+        L.geoJSON(data, {style: {color: "#4ade80", weight: 2, fillOpacity: 0.12}})
+          .bindPopup(() => details(c.callsign, [c])).addTo(atcLayer);
+      } catch (e) {}
+    }
+    if (/^E[GI][A-Z]{2}$/.test(area) && c.facility !== "Center") (airports[area] ||= []).push(c);
+  }
+  for (const [code, list] of Object.entries(airports)) {
+    try {
+      const spot = await airportSpot(code);
+      if (key !== rosterKey) return;
+      if (!spot) continue;
+      const roles = [...new Set(list.map(c => c.callsign.split("_").pop()))].join(" \u00b7 ");
+      const pill = document.createElement("span");
+      pill.className = "atcpill";
+      pill.textContent = `${code}  ${roles}`;
+      L.marker(spot, {icon: L.divIcon({html: pill, iconSize: [0, 0]}), zIndexOffset: 1000})
+        .bindPopup(() => details(code + " controllers", list)).addTo(atcLayer);
+    } catch (e) {}
+  }
+}
+
+const listAtc = showAtc;
+showAtc = list => {
+  listAtc(list);
+  roster = list;
+  const key = JSON.stringify(list);
+  if (key !== rosterKey) { rosterKey = key; drawAtc(); }
+};
+const showPlanes = show;
+show = list => {
+  showPlanes(list);
+  if (!ws || ws.readyState !== 1) { roster = []; rosterKey = ""; atcLayer.clearLayers(); }
+};
 </script>
