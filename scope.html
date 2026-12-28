@@ -336,20 +336,63 @@ function connect() {
   };
 };
 
-let audio, talking = false, next = 0;
-async function startAudio() {
-  if (audio) return audio.resume();
-  audio = new AudioContext({sampleRate: 8000});
+let audio, recorder, talking = false, next = 0;
+let micNode, micStream, micSource;
+async function useMic() {
+  const id = localStorage.getItem("micId");
+  let stream;
   try {
-    const mic = await navigator.mediaDevices.getUserMedia({audio: true});
-    const node = audio.createScriptProcessor(1024, 1, 1);
+    stream = await navigator.mediaDevices.getUserMedia({audio: id ? {deviceId: {exact: id}} : true});
+  } catch (e) {
+    if (!id) throw e;
+    log("Saved microphone not available, using the default.");
+    stream = await navigator.mediaDevices.getUserMedia({audio: true});
+  }
+  if (micSource) micSource.disconnect();
+  if (micStream) micStream.getTracks().forEach(t => t.stop());
+  micStream = stream;
+  if (micNode) {
+    micSource = recorder.createMediaStreamSource(stream);
+    micSource.connect(micNode);
+    log("Microphone ready: " + stream.getAudioTracks()[0].label);
+  }
+  await listMics();
+}
+async function listMics() {
+  if (!navigator.mediaDevices) return;
+  const all = await navigator.mediaDevices.enumerateDevices();
+  $("mic").replaceChildren(new Option("Default microphone", ""),
+    ...all.filter(d => d.kind === "audioinput" && d.deviceId && d.deviceId !== "default")
+      .map((d, i) => new Option(d.label || "Microphone " + (i + 1), d.deviceId)));
+  $("mic").value = localStorage.getItem("micId") || "";
+  if ($("mic").selectedIndex < 0) $("mic").value = "";
+}
+async function startAudio() {
+  if (audio) { audio.resume(); if (recorder) recorder.resume(); return; }
+  audio = new AudioContext({sampleRate: 8000});  // playback
+  try {
+    recorder = new AudioContext();  // record at the computer's own rate, then convert
+    recorder.resume();
+    const node = recorder.createScriptProcessor(4096, 1, 1);
     node.onaudioprocess = e => {
       if (!talking || !ws || ws.readyState !== 1) return;
-      ws.send(Int16Array.from(e.inputBuffer.getChannelData(0),
-        s => Math.max(-1, Math.min(1, s)) * 32767));
+      const input = e.inputBuffer.getChannelData(0), step = recorder.sampleRate / 8000;
+      const out = new Int16Array(Math.floor(input.length / step));
+      let peak = 0;
+      for (let i = 0; i < out.length; i++) {
+        const from = Math.floor(i * step), to = Math.floor((i + 1) * step);
+        let sum = 0;
+        for (let j = from; j < to; j++) sum += input[j];
+        const v = Math.max(-1, Math.min(1, sum / (to - from)));
+        peak = Math.max(peak, Math.abs(v));
+        out[i] = v * 32767;
+      }
+      ws.send(out);
+      $("ptt").textContent = `Sending, mic level ${Math.round(peak * 100)}%`;
     };
-    audio.createMediaStreamSource(mic).connect(node);
-    node.connect(audio.destination);
+    node.connect(recorder.destination);
+    micNode = node;
+    await useMic();
   } catch (e) { log("Microphone not available: " + e.message); }
 }
 function play(data) {
@@ -364,11 +407,47 @@ function play(data) {
   source.start(next);
   next += buffer.duration;
 }
-function talk(on) { talking = on; $("ptt").style.background = on ? "#a00" : ""; }
+function talk(on) {
+  talking = on;
+  if (on && recorder) recorder.resume();
+  $("ptt").style.background = on ? "#a00" : "";
+  if (!on) $("ptt").textContent = pttLabel();
+}
 $("ptt").onpointerdown = () => talk(true);
 onpointerup = onblur = () => talk(false);
-onkeydown = e => { if (e.code === "ControlRight") talk(true); };
-onkeyup = e => { if (e.code === "ControlRight") talk(false); };
+// Choose your own microphone and push-to-talk key
+let pttKey = localStorage.getItem("pttKey") || "ControlRight", choosing = false;
+const keyName = code => code.replace(/^(Key|Digit)/, "").replace(/([a-z])([A-Z0-9])/g, "$1 $2");
+const pttLabel = () => `Hold to talk (${keyName(pttKey)})`;
+$("ptt").insertAdjacentHTML("afterend",
+  ' <select id="mic" title="Microphone" style="max-width:220px"></select> <button id="setptt">Change PTT key</button>');
+$("ptt").textContent = pttLabel();
+listMics();
+$("mic").onchange = async () => {
+  localStorage.setItem("micId", $("mic").value);
+  $("mic").blur();
+  if (recorder) try { await useMic(); } catch (e) { log("Microphone not available: " + e.message); }
+};
+$("setptt").onclick = () => {
+  choosing = true;
+  $("setptt").textContent = "Press a key (Esc cancels)";
+  $("setptt").blur();
+};
+// Keys that type something do not transmit while you are writing in a box
+const typing = e => e.target.matches("input:not([type=checkbox]), textarea") && (e.key.length === 1 || /^(Enter|Backspace|Tab|Arrow)/.test(e.key));
+onkeydown = e => {
+  if (choosing) {
+    e.preventDefault();
+    choosing = false;
+    if (e.code !== "Escape") { pttKey = e.code; localStorage.setItem("pttKey", pttKey); }
+    $("setptt").textContent = "Change PTT key";
+    $("ptt").textContent = pttLabel();
+  } else if (e.code === pttKey && !typing(e)) {
+    e.preventDefault();
+    if (!talking) talk(true);
+  }
+};
+onkeyup = e => { if (e.code === pttKey && talking) { e.preventDefault(); talk(false); } };
 
 $("text").onkeydown = e => {
   const v = e.target.value.trim();
