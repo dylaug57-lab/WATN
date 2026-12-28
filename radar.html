@@ -17,7 +17,11 @@ aside{top:76px;left:10px;width:200px;max-height:45%;overflow:auto}
 #card{right:10px;bottom:24px;width:250px;display:none}
 #card h2{margin:0 0 6px;color:#35d0c5}
 #card p{display:flex;justify-content:space-between;gap:10px;margin:4px 0}
-.plane{color:#35d0c5;font-size:22px;line-height:24px;text-align:center}
+.plane{color:#35d0c5;width:46px;height:46px;transform-origin:center}
+.plane svg{display:block;width:100%;height:100%;overflow:visible}
+.leaflet-tooltip.aircraft-label{background:#0d2427e8;color:#fff;border:1px solid #31575b;
+  box-shadow:none;padding:2px 5px;font:bold 11px "Segoe UI",sans-serif}
+.leaflet-tooltip.aircraft-label::before{display:none}
 .plane.ident{color:#ffd23f}
 .leaflet-div-icon{background:none;border:0}
 @media(max-width:600px){header{top:80px;left:10px}aside{top:auto;bottom:24px;max-height:25%}#card{bottom:auto;top:180px}}
@@ -75,6 +79,72 @@ function showAtc(list) {
   for (const c of list) add($("atc"), "p", `${c.callsign}  ${Number(c.freq).toFixed(3)}  ${c.facility}`);
 }
 
+// Dimensions in metres. Shapes are drawn to each type's length and span.
+// ICAO type codes are preferred, with common manufacturer names accepted too.
+const aircraftTypes = {
+  B738: [39.5,35.8,3.76,'jet',true], B737: [33.6,35.8,3.76,'jet',true],
+  B739: [42.1,35.8,3.76,'jet',true], B38M: [39.5,35.9,3.76,'jet',true],
+  B39M: [42.2,35.9,3.76,'jet',true],
+  A319: [33.84,35.8,3.95,'jet',true], A320: [37.57,35.8,3.95,'jet',true],
+  A321: [44.51,35.8,3.95,'jet',true], A19N: [33.84,35.8,3.95,'jet',true],
+  A20N: [37.57,35.8,3.95,'jet',true], A21N: [44.51,35.8,3.95,'jet',true],
+  B772: [63.7,60.9,6.2,'jet',false], B77W: [73.9,64.8,6.2,'jet',false],
+  B788: [56.7,60.1,5.77,'jet',false], B789: [62.8,60.1,5.77,'jet',false],
+  B78X: [68.3,60.1,5.77,'jet',false], B744: [70.7,64.4,6.5,'four',false],
+  B748: [76.3,68.4,6.5,'four',false], A332: [58.82,60.3,5.64,'jet',false],
+  A333: [63.66,60.3,5.64,'jet',false], A359: [66.8,64.8,5.96,'jet',true],
+  A388: [72.72,79.75,7.14,'four',false], E190: [36.24,28.72,3.01,'jet',true],
+  E195: [38.65,28.72,3.01,'jet',true], AT76: [27.17,27.05,2.77,'prop',false],
+  DH8D: [32.84,28.42,2.69,'prop',false], C172: [8.28,11,1.12,'single',false]
+};
+const typeAliases = {
+  BOEING737800:'B738', B737800:'B738', 737800:'B738', BOEING737700:'B737',
+  BOEING737900:'B739', B737MAX8:'B38M', '737MAX8':'B38M', B737MAX9:'B39M',
+  BOEING777200:'B772', B777200:'B772', BOEING777300ER:'B77W', B777300ER:'B77W',
+  BOEING7878:'B788', B7878:'B788', BOEING7879:'B789', B7879:'B789', B78710:'B78X',
+  B747400:'B744', BOEING747400:'B744', B7478:'B748', A350900:'A359', AIRBUSA350900:'A359',
+  A330200:'A332', A330300:'A333', A380800:'A388', ATR72600:'AT76', ATR72:'AT76', DASH8400:'DH8D'
+};
+function aircraftType(value) {
+  const key = String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const alias = typeAliases[key] || key.replace(/^AIRBUS/, '').replace(/^BOEING/, '');
+  if (aircraftTypes[alias]) return alias;
+  const airbus = alias.match(/^(A31[9]|A320|A321)(?:\d{3}|NEO)$/);
+  if (airbus) return airbus[1];
+  return 'GENERIC';
+}
+const silhouetteCache = {};
+function aircraftSilhouette(type) {
+  if (silhouetteCache[type]) return silhouetteCache[type];
+  const [length, span, body, kind, tips] = aircraftTypes[type] || [36,34,3.7,'jet',false];
+  const scale = 84 / Math.max(length, span), l = length * scale, w = span * scale;
+  const half = body * scale / 2, n = 50 - l / 2, tail = n + l;
+  const x = v => (50 + v).toFixed(2), y = v => (n + l * v).toFixed(2);
+  const wing = w / 2, prop = kind === 'prop' || kind === 'single';
+  const raked = ['B788','B789','B78X','B748','A359'].includes(type);
+  const lead = prop ? .38 : .40, tip = prop ? .41 : raked ? .64 : .60, rear = prop ? .54 : .67;
+  const poly = pts => `<polygon points="${pts.map(([a,b]) => `${x(a)},${y(b)}`).join(' ')}"/>`;
+  let shapes = '';
+  for (const side of [-1, 1]) {
+    shapes += poly([[side*half,lead],[side*wing*.56,prop ? .40 : .51],
+      [side*wing,tip],[side*wing,rear],[side*half,prop ? .56 : .64]]);
+    if (tips) shapes += poly([[side*wing,tip],[side*(wing+1.5),tip-.035],[side*wing,rear]]);
+    shapes += poly([[side*half,.79],[side*wing*.39,.88],[side*wing*.39,.91],[side*half,.89]]);
+  }
+  const engines = kind === 'four' ? [-.62,-.30,.30,.62] : kind === 'single' ? [] : [-.39,.39];
+  for (const pos of engines) {
+    const cx = 50 + wing * pos, cy = n + l * (prop ? .42 : .43);
+    shapes += `<ellipse cx="${cx}" cy="${cy}" rx="${half*.54}" ry="${l*.075}"/>`;
+    if (prop) shapes += `<path fill="none" d="M ${cx-half*1.3} ${cy-l*.065} h ${half*2.6}"/>`;
+  }
+  shapes += `<path d="M 50 ${n} Q ${50+half} ${y(.035)} ${50+half} ${y(.13)} L ${50+half} ${y(.74)} Q ${50+half*.8} ${y(.9)} 50 ${tail} Q ${50-half*.8} ${y(.9)} ${50-half} ${y(.74)} L ${50-half} ${y(.13)} Q ${50-half} ${y(.035)} 50 ${n} Z"/>`;
+  if (type === 'B744' || type === 'B748') {
+    shapes += `<path fill="none" d="M ${50-half*.55} ${y(.05)} L ${50-half*.55} ${y(.29)} Q 50 ${y(.34)} ${50+half*.55} ${y(.29)} L ${50+half*.55} ${y(.05)}"/>`;
+  }
+  if (kind === 'single') shapes += `<path fill="none" d="M ${x(-half*2)} ${y(.04)} H ${x(half*2)}"/>`;
+  return silhouetteCache[type] = `<svg viewBox="0 0 100 100" aria-hidden="true"><g fill="currentColor" fill-opacity=".22" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">${shapes}</g></svg>`;
+}
+
 function show(list) {
   pilots = list;
   const seen = new Set(), want = $("search").value.toUpperCase();
@@ -103,14 +173,20 @@ function show(list) {
     }
     if (!has) continue;
     seen.add(a.callsign);
-    const icon = L.divIcon({iconSize: [24, 24], html:
-      `<div class="plane${a.callsign === myCall() ? " mine" : ""}${a.ident ? " ident" : ""}" style="transform:rotate(${deg}deg)">\u25b2</div>`});
+    const type = aircraftType(a.aircraft || (a.plan || {}).aircraft);
+    const iconKey = `${type}:${deg}:${a.callsign === myCall()}:${!!a.ident}`;
+    const makeIcon = () => L.divIcon({iconSize: [46, 46], iconAnchor: [23, 23], tooltipAnchor: [0, -23], html:
+      `<div class="plane${a.callsign === myCall() ? " mine" : ""}${a.ident ? " ident" : ""}" style="transform:rotate(${deg}deg)">${aircraftSilhouette(type)}</div>`});
     if (!marks[a.callsign]) {
       const label = document.createElement("span");
       label.textContent = a.callsign;
-      marks[a.callsign] = L.marker([p.lat, p.lon], {icon}).addTo(map)
-        .bindTooltip(label, {permanent: true, offset: [12, 0], direction: "right"});
-    } else marks[a.callsign].setLatLng([p.lat, p.lon]).setIcon(icon);
+      marks[a.callsign] = L.marker([p.lat, p.lon], {icon: makeIcon()}).addTo(map)
+        .bindTooltip(label, {permanent: true, direction: "top", className: "aircraft-label"});
+    } else {
+      marks[a.callsign].setLatLng([p.lat, p.lon]);
+      if (marks[a.callsign]._aircraftIconKey !== iconKey) marks[a.callsign].setIcon(makeIcon());
+    }
+    marks[a.callsign]._aircraftIconKey = iconKey;
     marks[a.callsign].off("click").on("click", () => pick(a));
     if (a.callsign === myCall() && following) {
       map.setView([p.lat, p.lon], followed ? map.getZoom() : 9);
