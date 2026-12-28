@@ -100,6 +100,7 @@ function findAirport() {
 $("findAirport").onclick = findAirport;
 $("airportSearch").onkeydown = e => { if (e.key === "Enter") findAirport(); };
 function openAirport(code) {
+  hideRadarHover();
   const previous = selectedAirport;
   selectedAirport = code;
   if (previous && previous !== code && airportMarkers[previous]) airportMarkers[previous].setIcon(airportIcon(previous));
@@ -369,6 +370,19 @@ connectRadar();
 .atis-preview .atis-freq{color:#65aaff}
 .atis-preview .atis-letter{background:#3a4143;color:#fff;border-radius:3px;padding:1px 5px;font-weight:bold}
 .atis-preview .atis-line{margin:3px 0;overflow-wrap:anywhere}
+.radar-hover-card{position:fixed;z-index:3000;display:none;max-width:min(420px,calc(100vw - 20px));
+  background:#171717;color:#eee;border:1px solid #383838;border-radius:7px;padding:10px 12px;
+  box-shadow:0 5px 18px #0009;font:13px/1.45 "Segoe UI",sans-serif}
+.radar-hover-card .controller-heading{display:flex;align-items:center;justify-content:space-between;gap:20px;
+  color:#fff;font-size:16px;font-weight:600;border-bottom:1px solid #383838;padding-bottom:6px;margin-bottom:7px}
+.radar-hover-card .controller-close{border:0;background:none;color:#ddd;padding:0 3px;font-size:19px;cursor:pointer}
+.controller-meta{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.controller-frequency{color:#69a9ff}
+.controller-rating{background:#2563eb;color:white;border-radius:3px;padding:1px 5px;font-weight:600}
+.controller-description,.controller-feedback{margin-top:6px}
+.controller-feedback a{color:#69a9ff;text-decoration:underline}
+.controller-time{text-align:right;border-top:1px solid #383838;margin-top:8px;padding-top:6px;color:#ccc;font-size:12px}
+.controller-time b{background:#333;color:white;border-radius:3px;padding:2px 5px;font-variant-numeric:tabular-nums}
 .leaflet-tooltip.atc-hover{background:#0d2427;color:#e8f4f4;border:1px solid #397075;
   box-shadow:0 3px 12px #0008;white-space:normal;max-width:320px;padding:8px 10px}
 .atc-hover h3{color:#5eead4;font-size:14px;margin:0 0 4px}
@@ -409,6 +423,70 @@ async function sectorShape(c) {
   return JSON.parse(await fetchOnce(RAW + `vatsimnetwork/simaware-tracon-project/main/Boundaries/${area}/${area}.json`));
 }
 
+let radarHoverCard = null, radarHoverTimer = null, radarHoverOwner = null;
+function hideRadarHover() {
+  clearTimeout(radarHoverTimer);
+  if (radarHoverCard) radarHoverCard.style.display = "none";
+  radarHoverOwner = null;
+}
+function scheduleRadarHoverClose() {
+  clearTimeout(radarHoverTimer);
+  radarHoverTimer = setTimeout(hideRadarHover, 350);
+}
+function showRadarHover(content, event, owner) {
+  clearTimeout(radarHoverTimer);
+  if (!radarHoverCard) {
+    radarHoverCard = document.createElement("div");
+    radarHoverCard.className = "radar-hover-card";
+    radarHoverCard.addEventListener("mouseenter", () => clearTimeout(radarHoverTimer));
+    radarHoverCard.addEventListener("mouseleave", scheduleRadarHoverClose);
+    document.body.append(radarHoverCard);
+  }
+  radarHoverOwner = owner;
+  radarHoverCard.replaceChildren(content);
+  radarHoverCard.style.display = "block";
+  const e = event && (event.originalEvent || event);
+  if (e && Number.isFinite(e.clientX)) {
+    const left = Math.max(8, Math.min(e.clientX + 14, window.innerWidth - radarHoverCard.offsetWidth - 8));
+    const top = Math.max(8, Math.min(e.clientY + 12, window.innerHeight - radarHoverCard.offsetHeight - 8));
+    radarHoverCard.style.left = left + "px";
+    radarHoverCard.style.top = top + "px";
+  }
+}
+map.on("movestart", hideRadarHover);
+
+function controllerCard(c, code) {
+  const box = document.createElement("div");
+  const airport = ukAirports[code] ? ukAirports[code][2].replace(/ Airport$/i, "") : code;
+  const suffix = c.callsign.split("_").pop();
+  const role = suffix === "APP" ? "Approach" : suffix === "DEP" ? "Departure" : c.facility || suffix;
+  const heading = add(box, "div", "");
+  heading.className = "controller-heading";
+  add(heading, "span", airport + " " + role);
+  const close = add(heading, "button", "×");
+  close.className = "controller-close";
+  close.setAttribute("aria-label", "Close controller details");
+  close.onclick = hideRadarHover;
+  const meta = add(box, "div", "");
+  meta.className = "controller-meta";
+  add(meta, "b", c.callsign);
+  if (Number.isFinite(Number(c.freq))) add(meta, "span", Number(c.freq).toFixed(3)).className = "controller-frequency";
+  add(meta, "span", c.name || "Controller");
+  if (c.rating) add(meta, "span", c.rating).className = "controller-rating";
+  add(box, "div", `${airport} ${role} [${code}]`).className = "controller-description";
+  const feedback = add(box, "div", "");
+  feedback.className = "controller-feedback";
+  const link = add(feedback, "a", "Leave feedback");
+  link.href = "https://discord.gg/pps83KZMH7";
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  const mins = Math.max(0, Math.floor((Date.now() / 1000 - (c.since || Date.now() / 1000)) / 60));
+  const time = add(box, "div", "Time online: ");
+  time.className = "controller-time";
+  add(time, "b", `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`);
+  return box;
+}
+
 function details(title, list) {
   const box = document.createElement("div");
   add(box, "h3", title);
@@ -442,6 +520,7 @@ function atisPreview(a) {
 function updateAtisBadge(view, atis) {
   view.atis = atis || null;
   if (!atis) {
+    if (view.hoveringAtis && radarHoverOwner === view.marker) hideRadarHover();
     if (view.badge) view.badge.remove();
     view.badge = null;
     view.hoveringAtis = false;
@@ -451,13 +530,13 @@ function updateAtisBadge(view, atis) {
   const badge = add(view.roles, "span", "A");
   badge.className = "atcpill atis";
   badge.setAttribute("aria-label", "Airport ATIS");
-  badge.addEventListener("mouseover", () => {
+  badge.addEventListener("mouseover", e => {
     view.hoveringAtis = true;
-    if (view.marker.getTooltip()) view.marker.getTooltip().update();
+    showRadarHover(atisPreview(view.atis), e, view.marker);
   });
   badge.addEventListener("mouseout", () => {
     view.hoveringAtis = false;
-    if (view.marker.getTooltip()) view.marker.getTooltip().update();
+    scheduleRadarHoverClose();
   });
   view.badge = badge;
 }
@@ -465,7 +544,7 @@ function updateAtisBadge(view, atis) {
 function refreshAtisBadges(list) {
   for (const [code, view] of atcBadgeViews) {
     updateAtisBadge(view, list.find(a => a.icao === code && a.text));
-    if (view.hoveringAtis && view.marker.getTooltip()) view.marker.getTooltip().update();
+    if (view.hoveringAtis && view.atis && radarHoverOwner === view.marker) showRadarHover(atisPreview(view.atis), null, view.marker);
   }
 }
 
@@ -481,7 +560,9 @@ function facilityBadge(c) {
 }
 
 function atcHover(layer, title, controllers, offset = [0, -8]) {
-  return layer.bindTooltip(() => details(title, controllers), {className: "atc-hover", direction: "top", offset, sticky: true});
+  layer.on("mouseover", e => showRadarHover(controllerCard(controllers[0], controllers[0].callsign.split("_")[0]), e, layer));
+  layer.on("mouseout", scheduleRadarHoverClose);
+  return layer;
 }
 
 async function drawApproach(code, controllers, key) {
@@ -543,19 +624,19 @@ async function drawAtc() {
         const pill = add(roles, "span", badge.letter);
         pill.className = `atcpill ${badge.style}`;
         pill.setAttribute("aria-label", c.callsign + " " + badge.title);
-        pill.addEventListener("mouseover", () => {
+        pill.addEventListener("mouseover", e => {
           hovered = c;
-          if (marker.getTooltip()) marker.getTooltip().update();
+          showRadarHover(controllerCard(c, code), e, marker);
         });
-        pill.addEventListener("mouseout", () => { hovered = null; });
+        pill.addEventListener("mouseout", () => { hovered = null; scheduleRadarHoverClose(); });
       }
       const marker = L.marker(spot, {icon: L.divIcon({html: markers, iconSize: [0, 0]}), zIndexOffset: 1000}).addTo(atcLayer);
       const view = {roles, marker, badge: null, atis: null, hoveringAtis: false};
       atcBadgeViews.set(code, view);
       updateAtisBadge(view, JSON.parse(atisSeen).find(a => a.icao === code && a.text));
-      marker.bindTooltip(() => view.hoveringAtis && view.atis ? atisPreview(view.atis) :
-        details(hovered ? hovered.callsign : code + " controllers", hovered ? [hovered] : list),
-        {className: "atc-hover", direction: "top", offset: [0, 0]});
+      marker.on("mouseover", e => showRadarHover(view.hoveringAtis && view.atis ? atisPreview(view.atis) :
+        controllerCard(hovered || list[0], code), e, marker));
+      marker.on("mouseout", scheduleRadarHoverClose);
       marker.on("click", () => openAirport(code));
     } catch (e) {}
   }
