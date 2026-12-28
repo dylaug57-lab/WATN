@@ -9,6 +9,7 @@ body{display:flex;flex-direction:column}
 header{padding:6px;background:#0d2427}
 input,select,button{background:#000;color:inherit;border:1px solid #1f4a4f;padding:4px;font:inherit}
 #map{flex:1;background:#050b0c}
+#map, #map *{cursor:crosshair!important}
 #log{height:110px;overflow:auto;padding:4px 8px;white-space:pre-wrap;color:#e8e840;background:#000}
 .leaflet-tooltip.tag{background:none;border:0;box-shadow:none;color:#6f9;white-space:pre;font:12px Consolas,monospace}
 .leaflet-tooltip.tag::before{display:none}
@@ -56,7 +57,7 @@ dialog::backdrop{background:#000a}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-const map = L.map("map").setView([53.354, -2.275], 14);
+const map = L.map("map", {zoomSnap: 0.25, zoomDelta: 0.25, wheelPxPerZoomLevel: 400}).setView([53.354, -2.275], 14);
 map.attributionControl.addAttribution("Airport data &copy; OpenStreetMap contributors");
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 19}).addTo(map);
 const airport = L.layerGroup().addTo(map), traffic = L.layerGroup().addTo(map);
