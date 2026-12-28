@@ -616,3 +616,21 @@ $("perf").onchange = setPower;
 $("perf").checked = !!localStorage.getItem("perf");
 if ($("perf").checked) setPower();
 </script>
+<script>
+// Light background map, with full detail only around airports you have loaded
+const baseMap = tiles[0], detailed = new Set();
+baseMap.options.maxNativeZoom = 8;  // reuse low-detail tiles when zoomed in
+baseMap.options.updateWhenZooming = false;
+baseMap.redraw();
+const loadBeforeDetail = $("load").onclick;
+$("load").onclick = async () => {
+  await loadBeforeDetail();
+  const code = $("icao").value.trim().toUpperCase(), parts = airport.getLayers();
+  if (!parts.length || detailed.has(code) || !$("log").textContent.includes(code + " loaded.")) return;
+  detailed.add(code);
+  const patch = L.tileLayer(baseMap._url, {bounds: L.featureGroup(parts).getBounds().pad(0.2),
+    minZoom: 11, maxZoom: 19, zIndex: 2, opacity: $("mode").value === "smr" ? 0 : 1});
+  tiles.push(patch);
+  if (!lowPower) patch.addTo(map);
+};
+</script>
