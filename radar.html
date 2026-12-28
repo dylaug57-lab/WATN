@@ -8,11 +8,14 @@ html,body{height:100%;margin:0;font:14px "Segoe UI",sans-serif;color:#e8f4f4;bac
 #map{position:fixed;inset:0;background:#061517}
 .leaflet-tile{filter:invert(1) hue-rotate(180deg) brightness(.75) saturate(.6)}
 .panel{position:fixed;z-index:1000;background:#0d2427f0;border:1px solid #1f4a4f;border-radius:6px;padding:10px}
-header{top:10px;left:56px;right:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+header{top:10px;left:10px;right:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 header b{color:#35d0c5;font-size:17px;margin-right:auto}
 input,button{background:#061517;color:inherit;border:1px solid #1f4a4f;border-radius:4px;padding:5px}
 aside{top:76px;left:10px;width:200px;max-height:45%;overflow:auto}
 #search{width:100%;box-sizing:border-box}
+.online-counts{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:0 0 12px}
+.online-count{background:#061517;border:1px solid #1f4a4f;border-radius:5px;padding:6px 8px;color:#a8c4c6;font-size:12px}
+.online-count strong{display:block;color:#35d0c5;font-size:21px;line-height:1.2}
 #list div{padding:7px 4px;border-bottom:1px solid #1f4a4f;cursor:pointer}
 #card{right:10px;bottom:24px;width:250px;display:none}
 #card h2{margin:0 0 6px;color:#35d0c5}
@@ -24,7 +27,7 @@ aside{top:76px;left:10px;width:200px;max-height:45%;overflow:auto}
 .leaflet-tooltip.aircraft-label::before{display:none}
 .plane.ident{color:#ffd23f}
 .leaflet-div-icon{background:none;border:0}
-@media(max-width:600px){header{top:80px;left:10px}aside{top:auto;bottom:24px;max-height:25%}#card{bottom:auto;top:180px}}
+@media(max-width:600px){header{top:10px;left:10px}aside{top:auto;bottom:24px;max-height:35%}#card{bottom:auto;top:180px}}
 #atis summary{padding:7px 4px;cursor:pointer;color:#ffd23f}
 #atis p{margin:0 4px 8px;white-space:pre-wrap;overflow-wrap:anywhere}
 .plane.mine{color:#ff7a3d;font-size:30px}
@@ -32,16 +35,25 @@ aside{top:76px;left:10px;width:200px;max-height:45%;overflow:auto}
 </style>
 <div id="map"></div>
 <header class="panel"><b>WATN Radar</b><span id="status">Not connected</span><input id="mine" placeholder="Your callsign" size="12"><button id="me">Find me</button><input id="server" value="ws://localhost:8765"><button id="go">Connect</button></header>
-<aside class="panel"><b>ATC Online</b><div id="atc">Not connected</div><br><input id="search" placeholder="Search callsign"><div id="list"></div><div id="atis"></div></aside>
+<aside class="panel"><div class="online-counts" aria-label="Connected users">
+  <div class="online-count">Controllers<strong id="controllerCount">0</strong></div>
+  <div class="online-count">Pilots<strong id="pilotCount">0</strong></div>
+</div><b>ATC Online</b><div id="atc">Not connected</div><br><input id="search" placeholder="Search callsign"><div id="list"></div><div id="atis"></div></aside>
 <div id="card" class="panel"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-const map = L.map("map").setView([53.35, -2.27], 7);
+const map = L.map("map", {zoomControl: false}).setView([53.35, -2.27], 7);
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
   {attribution: "&copy; OpenStreetMap contributors"}).addTo(map);
 const marks = {};
 let ws, followed = false, selected = null, pilots = [];
+let connectedControllers = 0, connectedPilots = 0;
+function renderOnlineCounts() {
+  $("controllerCount").textContent = connectedControllers;
+  $("pilotCount").textContent = connectedPilots;
+}
+setInterval(renderOnlineCounts, 5000);
 
 function add(parent, tag, text) {
   const el = document.createElement(tag);
@@ -228,8 +240,10 @@ $("go").onclick = () => {
     $("status").textContent = "Connected";
   };
   ws.onmessage = e => { const m = JSON.parse(e.data); if (m.type === "traffic") { show(m.list); showAtis(m.atis || []); }
-    if (m.type === "controllers") showAtc(m.list); };
-  ws.onclose = () => { $("status").textContent = "Not connected"; show([]); showAtis([]); $("atc").textContent = "Not connected"; retry = setTimeout($("go").onclick, 5000); };
+    if (m.type === "traffic") connectedPilots = m.list.length;
+    if (m.type === "controllers") { connectedControllers = m.list.length; showAtc(m.list); } };
+  ws.onclose = () => { connectedControllers = connectedPilots = 0; renderOnlineCounts();
+    $("status").textContent = "Not connected"; show([]); showAtis([]); $("atc").textContent = "Not connected"; retry = setTimeout($("go").onclick, 5000); };
 };
 $("go").onclick();  // connect as soon as the page opens
 </script>
