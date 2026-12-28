@@ -3,6 +3,7 @@ import asyncio, hmac, json, os, re, time, urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, quote
 from websockets.asyncio.server import serve, broadcast
+from websockets.exceptions import ConnectionClosed
 
 clients = {}  # websocket -> info
 
@@ -43,6 +44,8 @@ async def web(connection, request):
             return connection.respond(403, "Wrong or missing key\n")
         return None
     name = url.path.strip("/") or "radar.html"
+    if name == "health":  # for uptime monitors
+        return connection.respond(200, "OK\n")
     if name == "simbrief":
         query = parse_qs(url.query)
         user = query.get("id", [""])[0]
@@ -147,13 +150,19 @@ async def handler(ws):
         if hello.get("type") == "assign":
             return await assign(ws, hello)
         call = str(hello["callsign"]).upper()[:12]
+        session = str(hello.get("session", ""))[:40]
+        for old, c in list(clients.items()):
+            if session and c["callsign"] == call and c.get("session") == session:
+                clients.pop(old)  # same app coming back after a dropped link
+                asyncio.create_task(old.close())
         if not call or any(c["callsign"] == call for c in clients.values()):
             await ws.send(note("That callsign is empty or already in use."))
             return
-        me = {"callsign": call, "role": hello.get("role", "pilot"), "freqs": []}
+        me = {"callsign": call, "role": hello.get("role", "pilot"), "freqs": [], "session": session}
         if me["role"] == "atc":
             why = refusal(str(hello.get("wid", "")).strip(), call)
             if why:
+                print(f"Refused {call}: {why}")
                 await ws.send(note(why))
                 return
             me.update(freq=round(float(hello["freq"]), 3), facility=str(hello.get("facility", "Center")))
@@ -166,39 +175,54 @@ async def handler(ws):
         await ws.send(note("Welcome to WATN."))
         broadcast(clients, roster())
         async for raw in ws:
-            if isinstance(raw, bytes):  # voice, sent on COM1 or the controller's frequency
-                if me["role"] != "radar" and me["freqs"] and len(raw) <= 3200:
-                    broadcast([w for w, c in clients.items() if w is not ws and (c["role"] == "atc"
-                               if me.get("intercom") else me["freqs"][0] in c["freqs"])],
-                              call.ljust(12).encode("ascii", "replace")[:12] + raw)
-                continue
-            m = json.loads(raw)
-            if m["type"] == "position":
-                me.update(pos=m.get("pos"), modec=m.get("modec"), ident=m.get("ident"))
-                me["freqs"] = [round(float(f), 3) for f in m["freqs"]]
-            elif m["type"] == "intercom" and me["role"] == "atc":
-                me["intercom"] = bool(m.get("on"))
-            elif m["type"] == "atis" and me["role"] == "atc":
-                me.update(atis=str(m["text"])[:800], atis_freq=round(float(m["freq"]), 3))
-            elif m["type"] == "atc" and me["role"] == "atc":
-                broadcast([w for w, c in clients.items() if w is not ws and c["role"] == "atc"
-                           and m.get("to") in (None, c["callsign"])], json.dumps({**m, "from": call}))
-            elif m["type"] == "plan":
-                me["plan"] = m["plan"]
-            elif m["type"] == "chat":
-                to, freq = m.get("to"), round(float(m.get("freq", 0)), 3)
-                out = json.dumps({"type": "chat", "from": call, "to": to, "freq": freq,
-                                  "text": str(m["text"])[:500]})
-                targets = [w for w, c in clients.items() if w is not ws and
-                           (c["callsign"] == to if to else freq in c["freqs"])]
-                broadcast(targets, out)
-                if to and not targets:
-                    await ws.send(note(f"{to} is not online."))
+            try:
+                if isinstance(raw, bytes):  # voice, sent on COM1 or the controller's frequency
+                    if me["role"] != "radar" and me["freqs"] and len(raw) <= 3200:
+                        broadcast([w for w, c in clients.items() if w is not ws and (c["role"] == "atc"
+                                   if me.get("intercom") else me["freqs"][0] in c["freqs"])],
+                                  call.ljust(12).encode("ascii", "replace")[:12] + raw)
+                    continue
+                m = json.loads(raw)
+                if m["type"] == "position":
+                    me.update(pos=m.get("pos"), modec=m.get("modec"), ident=m.get("ident"))
+                    me["freqs"] = [round(float(f), 3) for f in m["freqs"]]
+                elif m["type"] == "intercom" and me["role"] == "atc":
+                    me["intercom"] = bool(m.get("on"))
+                elif m["type"] == "atis" and me["role"] == "atc":
+                    me.update(atis=str(m["text"])[:800], atis_freq=round(float(m["freq"]), 3))
+                elif m["type"] == "atc" and me["role"] == "atc":
+                    broadcast([w for w, c in clients.items() if w is not ws and c["role"] == "atc"
+                               and m.get("to") in (None, c["callsign"])], json.dumps({**m, "from": call}))
+                elif m["type"] == "plan":
+                    me["plan"] = m["plan"]
+                elif m["type"] == "chat":
+                    to, freq = m.get("to"), round(float(m.get("freq", 0)), 3)
+                    out = json.dumps({"type": "chat", "from": call, "to": to, "freq": freq,
+                                      "text": str(m["text"])[:500]})
+                    targets = [w for w, c in clients.items() if w is not ws and
+                               (c["callsign"] == to if to else freq in c["freqs"])]
+                    broadcast(targets, out)
+                    if to and not targets:
+                        await ws.send(note(f"{to} is not online."))
+            except (ValueError, KeyError, TypeError, AttributeError) as e:
+                print(f"Skipped a bad message from {call}: {e!r}")  # stay connected
     except (ValueError, KeyError, TypeError):
         await ws.close(1003, "Bad message")
+    except ConnectionClosed:
+        pass  # link dropped; the app reconnects by itself
     finally:
+        print(f"Closed: code {ws.close_code} {ws.close_reason or ''}")
         if clients.pop(ws, None):
             broadcast(clients, roster())
+
+
+async def keep_traffic_running():
+    while True:  # one bad value must not take the whole server down
+        try:
+            await traffic()
+        except Exception as e:
+            print(f"Traffic error: {e!r}")
+            await asyncio.sleep(1)
 
 
 async def traffic():
@@ -229,9 +253,10 @@ async def traffic():
 
 async def main():
     port = int(os.environ.get("PORT", 8765))
-    async with serve(handler, "0.0.0.0", port, process_request=web):
+    async with serve(handler, "0.0.0.0", port, process_request=web,
+                     ping_interval=20, ping_timeout=40):
         print(f"WATN server running on port {port}")
-        await traffic()
+        await keep_traffic_running()
 
 
 asyncio.run(main())

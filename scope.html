@@ -60,7 +60,8 @@ const map = L.map("map").setView([53.354, -2.275], 14);
 map.attributionControl.addAttribution("Airport data &copy; OpenStreetMap contributors");
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 19}).addTo(map);
 const airport = L.layerGroup().addTo(map), traffic = L.layerGroup().addTo(map);
-let ws, freq;
+let ws, freq, joined = false, retry, delay = 2;
+const session = Math.random().toString(36).slice(2);
 function log(t) { $("log").textContent += t + "\n"; $("log").scrollTop = 1e9; }
 function textEl(t) { const s = document.createElement("span"); s.textContent = t; return s; }
 
@@ -250,6 +251,7 @@ $("signin").onclose = () => {
   $("fac").value = {DEL: "Delivery", GND: "Ground", TWR: "Tower", APP: "Approach/Departure",
     DEP: "Approach/Departure", CTR: "Center", CTL: "Center", FSS: "Center"}[type] || "Tower";
   $("fac").onchange();
+  joined = false; delay = 2;
   connect();
   atis = lastWx = ""; letter = -1; $("atis").hidden = true;
   if (/^[A-Z]{4}$/.test(area)) {
@@ -305,12 +307,13 @@ function sendText(text, to) {
 $("sendatis").onclick = () => { sendText(atis, null); log("ATIS sent."); };
 
 function connect() {
+  clearTimeout(retry);
   freq = Math.round(parseFloat($("freq").value) * 1000) / 1000;
   if (!$("call").value.trim() || !freq) return log("Enter a callsign and frequency.");
   if (ws) { ws.onclose = null; ws.close(); }
   ws = new WebSocket($("server").value);
   ws.onopen = () => ws.send(JSON.stringify({type: "hello", role: "atc",
-    callsign: $("call").value.trim(), freq, facility: $("fac").value, name: me.name, wid: me.wid}));
+    callsign: $("call").value.trim(), freq, facility: $("fac").value, name: me.name, wid: me.wid, session}));
   ws.binaryType = "arraybuffer";
   startAudio();
   ws.onmessage = e => {
@@ -320,8 +323,16 @@ function connect() {
     if (m.type === "chat" && m.to && atis && /\batis\b/i.test(m.text)) sendText(atis, m.from);
     if (m.type === "chat") log(`${m.from}${m.to ? " (private)" : ""}: ${m.text}`);
     if (m.type === "server") log("SERVER: " + m.text);
+    if (m.type === "server" && m.text.startsWith("Welcome")) { joined = true; delay = 2; }
   };
-  ws.onclose = () => { log("Disconnected."); show([]); };
+  ws.onclose = e => {
+    log(`Disconnected (code ${e.code}${e.reason ? ", " + e.reason : ""}).`);
+    show([]);
+    if (!joined) return;  // never got in: retrying would not help
+    log(`Reconnecting in ${delay} seconds...`);
+    retry = setTimeout(connect, delay * 1000);
+    delay = Math.min(delay * 2, 30);
+  };
 };
 
 let audio, talking = false, next = 0;
