@@ -350,9 +350,10 @@ function connectRadar() {
 connectRadar();
 </script>
 <style>
-.atcmarkers{position:absolute;display:flex;align-items:center;gap:3px;transform:translate(-50%,8px);
+.atcmarkers{position:absolute;width:max-content;display:flex;flex-direction:column;align-items:center;gap:3px;transform:translate(-50%,8px);
   white-space:nowrap;color:#fff;font:bold 12px "Segoe UI",sans-serif;cursor:pointer}
 .atcairport{background:#0d2427;border:1px solid #5eead4;border-radius:4px;padding:2px 5px}
+.atcroles{display:flex;align-items:center;gap:3px}
 .atcpill{display:inline-flex;align-items:center;justify-content:center;min-width:19px;height:21px;
   background:#0f766e;color:#fff;border:1px solid #ffffff80;border-radius:4px;font-weight:bold}
 .atcpill.delivery{background:#1769c2}
@@ -364,8 +365,8 @@ connectRadar();
 .atc-hover h3{color:#5eead4;font-size:14px;margin:0 0 4px}
 .atc-hover p{white-space:pre-wrap;margin:4px 0;overflow-wrap:anywhere}
 .approach-name{background:none;border:0}
-.approach-name span{display:block;transform:translate(-50%,-50%);white-space:nowrap;
-  background:#0d2427;color:#ff795b;border:1px solid #ff5c40;border-radius:3px;
+.approach-name span{position:absolute;left:0;top:0;display:block;width:max-content;transform:translate(-50%,-50%);white-space:nowrap;
+  background:#0b0b0b;color:#ff795b;border:1px solid #ff5c40;border-radius:3px;
   font:bold 11px Consolas,monospace;padding:2px 5px;cursor:pointer}
 .leaflet-popup-content-wrapper,.leaflet-popup-tip{background:#0d2427;color:#e8f4f4}
 .leaflet-popup-content{max-height:300px;overflow:auto;white-space:pre-wrap}
@@ -470,14 +471,18 @@ async function drawAtc() {
       if (!spot) continue;
       const markers = document.createElement("span");
       markers.className = "atcmarkers";
-      if (!ukAirports[code]) add(markers, "span", code).className = "atcairport";
+      add(markers, "span", code).className = "atcairport";
+      const roles = document.createElement("span");
+      roles.className = "atcroles";
+      markers.append(roles);
       const seen = new Set();
       let hovered = null;
       for (const c of list) {
         const badge = facilityBadge(c);
+        if (badge.style === "approach" && badge.letter === "A") continue;
         if (seen.has(badge.letter)) continue;
         seen.add(badge.letter);
-        const pill = add(markers, "span", badge.letter);
+        const pill = add(roles, "span", badge.letter);
         pill.className = `atcpill ${badge.style}`;
         pill.setAttribute("aria-label", c.callsign + " " + badge.title);
         pill.addEventListener("mouseover", () => {
@@ -486,6 +491,7 @@ async function drawAtc() {
         });
         pill.addEventListener("mouseout", () => { hovered = null; });
       }
+      if (!roles.childElementCount) roles.remove();
       const marker = L.marker(spot, {icon: L.divIcon({html: markers, iconSize: [0, 0]}), zIndexOffset: 1000}).addTo(atcLayer);
       marker.bindTooltip(() => details(hovered ? hovered.callsign : code + " controllers", hovered ? [hovered] : list),
         {className: "atc-hover", direction: "top", offset: [0, 0]});
