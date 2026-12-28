@@ -47,6 +47,10 @@ async def web(connection, request):
     name = url.path.strip("/") or "radar.html"
     if name == "health":  # for uptime monitors
         return connection.respond(200, "OK\n")
+    if name == "hours":  # public: read by the hub website
+        response = connection.respond(200, hours_report(parse_qs(url.query).get("wid", [""])[0].strip()))
+        response.headers["Access-Control-Allow-Origin"] = "*"
+        return response
     if name == "simbrief":
         query = parse_qs(url.query)
         user = query.get("id", [""])[0]
@@ -89,15 +93,15 @@ if ROLES_FILE.is_file():
 GIST, TOKEN = os.environ.get("WATN_GIST", ""), os.environ.get("WATN_GITHUB_TOKEN", "")
 
 
-def gist(content=None):
-    """Read roles.json from the gist, or write it when content is given."""
-    data = None if content is None else json.dumps({"files": {"roles.json": {"content": content}}}).encode()
+def gist(content=None, name="roles.json"):
+    """Read a file from the gist, or write it when content is given."""
+    data = None if content is None else json.dumps({"files": {name: {"content": content}}}).encode()
     req = urllib.request.Request("https://api.github.com/gists/" + GIST, data=data,
                                  method="GET" if data is None else "PATCH",
                                  headers={"Authorization": "Bearer " + TOKEN, "User-Agent": "WATN",
                                           "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=10) as r:
-        return json.load(r)["files"].get("roles.json", {}).get("content", "")
+        return json.load(r)["files"].get(name, {}).get("content", "")
 
 
 gist_ok = False
@@ -108,6 +112,55 @@ if GIST and TOKEN:
         print(f"Loaded {len(roles)} roles from the gist")
     except Exception as e:
         print(f"Could not load roles from the gist: {e}")
+
+
+# Controlling time: seconds on the scope for each WID
+HOURS_FILE = HERE / "hours.json"
+hours = json.loads(HOURS_FILE.read_text()) if HOURS_FILE.is_file() else {}
+hours_ok = False
+if gist_ok:
+    try:
+        hours.update(json.loads(gist(name="hours.json") or "{}"))
+        hours_ok = True
+    except Exception as e:
+        print(f"Could not load hours from the gist: {e}")
+
+
+def bank(c):
+    """Add a controller's time since it was last counted."""
+    if c["role"] == "atc" and c.get("wid"):
+        now = time.time()
+        hours[c["wid"]] = hours.get(c["wid"], 0) + now - c["counted"]
+        c["counted"] = now
+
+
+async def save_hours():
+    text = json.dumps(hours)
+    try:
+        HOURS_FILE.write_text(text)
+        if hours_ok:  # never overwrite the gist if it could not be read
+            await asyncio.to_thread(gist, text, "hours.json")
+    except Exception as e:
+        print(f"Could not save hours: {e}")
+
+
+async def keep_counting():
+    while True:  # save every 5 minutes, so a restart loses very little
+        await asyncio.sleep(300)
+        if any(c["role"] == "atc" for c in clients.values()):
+            for c in clients.values():
+                bank(c)
+            await save_hours()
+
+
+def hours_report(wid):
+    """Totals for the hub, including time still running."""
+    now, totals = time.time(), dict(hours)
+    for c in clients.values():
+        if c["role"] == "atc" and c.get("wid"):
+            totals[c["wid"]] = totals.get(c["wid"], 0) + now - c["counted"]
+    return json.dumps({"network": int(sum(totals.values())),
+                       "you": int(totals.get(wid, 0)) if wid else None})
 
 
 def refusal(wid, callsign):
@@ -159,6 +212,7 @@ async def handler(ws):
         session = str(hello.get("session", ""))[:40]
         for old, c in list(clients.items()):
             if session and c["callsign"] == call and c.get("session") == session:
+                bank(c)
                 clients.pop(old)  # same app coming back after a dropped link
                 asyncio.create_task(old.close())
         if not call or any(c["callsign"] == call for c in clients.values()):
@@ -175,7 +229,8 @@ async def handler(ws):
             me["freqs"] = [me["freq"]]
             words = str(hello.get("name", "")).split()[:3]  # public: first name and initial only
             me.update(name=(words[0][:20] + (" " + words[-1][0] if len(words) > 1 else "")) if words else "",
-                      rating=roles.get(str(hello.get("wid", "")).strip(), "S1"), since=int(time.time()))
+                      rating=roles.get(str(hello.get("wid", "")).strip(), "S1"), since=int(time.time()),
+                      wid=str(hello.get("wid", "")).strip()[:20], counted=time.time())
         me.update({k: hello.get(k) for k in ("aircraft", "selcal", "plan", "airline")})
         clients[ws] = me
         await ws.send(note("Welcome to WATN."))
@@ -218,8 +273,12 @@ async def handler(ws):
         pass  # link dropped; the app reconnects by itself
     finally:
         print(f"Closed: code {ws.close_code} {ws.close_reason or ''}")
-        if clients.pop(ws, None):
+        gone = clients.pop(ws, None)
+        if gone:
+            bank(gone)
             broadcast(clients, roster())
+            if gone["role"] == "atc":
+                await save_hours()
 
 
 async def keep_traffic_running():
@@ -262,6 +321,7 @@ async def main():
     async with serve(handler, "0.0.0.0", port, process_request=web,
                      ping_interval=20, ping_timeout=40):
         print(f"WATN server running on port {port}")
+        counter = asyncio.create_task(keep_counting())
         await keep_traffic_running()
 
 
