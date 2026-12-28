@@ -48,7 +48,7 @@ async def web(connection, request):
     if name == "health":  # for uptime monitors
         return connection.respond(200, "OK\n")
     if name == "hours":  # public: read by the hub website
-        response = connection.respond(200, hours_report(parse_qs(url.query).get("wid", [""])[0].strip()))
+        response = connection.respond(200, hours_report(full_wid(parse_qs(url.query).get("wid", [""])[0])))
         response.headers["Access-Control-Allow-Origin"] = "*"
         return response
     if name == "simbrief":
@@ -126,6 +126,15 @@ if gist_ok:
         print(f"Could not load hours from the gist: {e}")
 
 
+def full_wid(wid):
+    """The hub shows WIDs as 7 digits, so 42 and 0000042 are the same person."""
+    wid = str(wid).strip()[:20]
+    return wid.zfill(7) if wid.isdigit() else wid
+
+
+roles = {full_wid(k): v.strip().upper() for k, v in roles.items()}
+
+
 def bank(c):
     """Add a controller's time since it was last counted."""
     if c["role"] == "atc" and c.get("wid"):
@@ -165,7 +174,7 @@ def hours_report(wid):
 
 def refusal(wid, callsign):
     """Return why this WID may not open this position, or None if it may."""
-    rating = roles.get(wid, "S1")
+    rating = roles.get(full_wid(wid), "S1")
     positions, home_only = RATINGS.get(rating, RATINGS["S1"])
     parts = callsign.split("_")
     airport, position = parts[0], parts[-1]
@@ -186,7 +195,7 @@ async def assign(ws, request):
         return await ws.send(note("Wrong admin password, or WATN_ADMIN is not set on the server."))
     if not re.fullmatch(r"[\w-]{1,20}", wid) or rating not in RATINGS:
         return await ws.send(note("Check the WID and rating."))
-    roles[wid] = rating
+    roles[full_wid(wid)] = rating
     ROLES_FILE.write_text(json.dumps(roles))
     result = "It will be lost on restart: gist saving is not working."
     if gist_ok:  # never overwrite the gist if it could not be read
@@ -229,8 +238,8 @@ async def handler(ws):
             me["freqs"] = [me["freq"]]
             words = str(hello.get("name", "")).split()[:3]  # public: first name and initial only
             me.update(name=(words[0][:20] + (" " + words[-1][0] if len(words) > 1 else "")) if words else "",
-                      rating=roles.get(str(hello.get("wid", "")).strip(), "S1"), since=int(time.time()),
-                      wid=str(hello.get("wid", "")).strip()[:20], counted=time.time())
+                      rating=roles.get(full_wid(hello.get("wid", "")), "S1"), since=int(time.time()),
+                      wid=full_wid(hello.get("wid", "")), counted=time.time())
         me.update({k: hello.get(k) for k in ("aircraft", "selcal", "plan", "airline")})
         clients[ws] = me
         await ws.send(note("Welcome to WATN."))
