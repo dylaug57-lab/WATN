@@ -87,6 +87,7 @@ function syncAirportLabels(controllers) {
     if (staffed.has(code)) airportLayer.removeLayer(marker);
     else if (!airportLayer.hasLayer(marker)) airportLayer.addLayer(marker);
   }
+  scheduleAirportOverlapCheck();
 }
 function findAirport() {
   const query = $("airportSearch").value.trim().toUpperCase();
@@ -398,6 +399,41 @@ connectRadar();
 // Show who is controlling: a label at each staffed airport and a shaded sector
 const atcLayer = L.layerGroup().addTo(map), cache = {};
 const atcBadgeViews = new Map();
+const approachCircles = new Set();
+let overlapFrame = null;
+
+// Test the circle outline against the actual label rectangle in screen pixels.
+function labelTouchesCircle(label, circle, padding = 4) {
+  const rx = circle.width / 2, ry = circle.height / 2;
+  if (rx <= 0 || ry <= 0) return false;
+  const cx = circle.left + rx, cy = circle.top + ry;
+  const left = label.left - padding, right = label.right + padding;
+  const top = label.top - padding, bottom = label.bottom + padding;
+  const nearX = Math.max(left, Math.min(cx, right));
+  const nearY = Math.max(top, Math.min(cy, bottom));
+  const near = ((nearX - cx) / rx) ** 2 + ((nearY - cy) / ry) ** 2;
+  const far = Math.max(...[left, right].flatMap(x => [top, bottom].map(y =>
+    ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2)));
+  return near <= 1 && far >= 1;
+}
+function scheduleAirportOverlapCheck() {
+  if (overlapFrame !== null) return;
+  overlapFrame = requestAnimationFrame(() => {
+    overlapFrame = null;
+    const circles = [...approachCircles].map(c => c.getElement()).filter(Boolean)
+      .map(el => el.getBoundingClientRect());
+    const labels = [];
+    for (const marker of Object.values(airportMarkers)) {
+      if (!airportLayer.hasLayer(marker)) continue; // Staffed airports stay visible.
+      const el = marker.getElement();
+      if (el) labels.push([el, el.getBoundingClientRect()]);
+    }
+    for (const [el, rect] of labels) {
+      el.style.visibility = circles.some(circle => labelTouchesCircle(rect, circle)) ? "hidden" : "";
+    }
+  });
+}
+map.on("move zoom viewreset resize moveend zoomend", scheduleAirportOverlapCheck);
 let roster = [], rosterKey = "";
 const RAW = "https://raw.githubusercontent.com/";
 const fetchOnce = url => cache[url] ||= fetch(url).then(r => r.ok ? r.text() : Promise.reject(r.status));
@@ -585,6 +621,8 @@ async function drawApproach(code, controllers, key) {
     const spot = await airportSpot(code);
     if (!spot || key !== rosterKey) return;
     const circle = L.circle(spot, {radius: 55560, color: "#ff5c40", weight: 2, fill: false}).addTo(atcLayer);
+    approachCircles.add(circle);
+    scheduleAirportOverlapCheck();
     atcHover(circle, "Approach · " + code, controllers, [0, 0]);
     circle.on("click", () => openAirport(code));
     const label = document.createElement("span");
@@ -600,6 +638,8 @@ async function drawApproach(code, controllers, key) {
 async function drawAtc() {
   const key = rosterKey;
   atcLayer.clearLayers();
+  approachCircles.clear();
+  scheduleAirportOverlapCheck();
   atcBadgeViews.clear();
   const airports = {}, approaches = {};
   for (const c of roster) {
@@ -668,7 +708,7 @@ showAtc = list => {
 const showPlanes = show;
 show = list => {
   showPlanes(list);
-  if (!ws || ws.readyState !== 1) { roster = []; rosterKey = ""; atcLayer.clearLayers(); atcBadgeViews.clear(); syncAirportLabels([]); }
+  if (!ws || ws.readyState !== 1) { roster = []; rosterKey = ""; atcLayer.clearLayers(); approachCircles.clear(); atcBadgeViews.clear(); syncAirportLabels([]); }
 };
 </script>
 
