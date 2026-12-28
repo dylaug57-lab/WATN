@@ -10,9 +10,33 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
 clients = {}  # websocket -> info
 
+# Highest online position at each airport supplies its ATIS.
+ATIS_PRIORITY = {"DEL": 1, "GND": 2, "TWR": 3, "APP": 4, "DEP": 4,
+                 "CTR": 5, "CTL": 5, "FSS": 5}
+FACILITY_POSITION = {"Delivery": "DEL", "Ground": "GND", "Tower": "TWR",
+                     "Approach/Departure": "APP", "Center": "CTR"}
+
+
+def atis_stations():
+    """Select one online controller per airport, even before its ATIS is ready."""
+    best = {}
+    for c in clients.values():
+        if c["role"] != "atc":
+            continue
+        parts = c["callsign"].upper().split("_")
+        airport = parts[0]
+        position = parts[-1] if parts[-1] in ATIS_PRIORITY else FACILITY_POSITION.get(c.get("facility"))
+        priority = ATIS_PRIORITY.get(position, 0)
+        # Callsign breaks ties consistently between positions of equal priority.
+        rank = (-priority, c["callsign"])
+        if airport not in best or rank < best[airport][0]:
+            best[airport] = (rank, c)
+    return {airport: entry[1] for airport, entry in best.items()}
+
 
 def roster():
-    return json.dumps({"type": "controllers", "list": [
+    return json.dumps({"type": "controllers", "atis_owners": {
+        airport: c["callsign"] for airport, c in atis_stations().items()}, "list": [
         {k: c.get(k) for k in ("callsign", "freq", "facility", "name", "rating", "since")}
         for c in clients.values() if c["role"] == "atc"]})
 
@@ -260,6 +284,16 @@ async def handler(ws):
                     me["intercom"] = bool(m.get("on"))
                 elif m["type"] == "atis" and me["role"] == "atc":
                     me.update(atis=str(m["text"])[:800], atis_freq=round(float(m["freq"]), 3))
+                elif m["type"] == "atis_send" and me["role"] == "atc":
+                    airport = call.split("_")[0]
+                    if atis_stations().get(airport) is not me:
+                        await ws.send(note("A higher position is providing ATIS for this airport."))
+                    elif not me.get("atis"):
+                        await ws.send(note("ATIS is not ready yet."))
+                    else:
+                        out = json.dumps({"type": "chat", "from": call, "to": None,
+                                          "freq": me["freq"], "text": me["atis"]})
+                        broadcast([w for w, c in clients.items() if w is not ws and me["freq"] in c["freqs"]], out)
                 elif m["type"] == "atc" and me["role"] == "atc":
                     broadcast([w for w, c in clients.items() if w is not ws and c["role"] == "atc"
                                and m.get("to") in (None, c["callsign"])], json.dumps({**m, "from": call}))
@@ -267,6 +301,15 @@ async def handler(ws):
                     me["plan"] = m["plan"]
                 elif m["type"] == "chat":
                     to, freq = m.get("to"), round(float(m.get("freq", 0)), 3)
+                    target = next((c for c in clients.values() if c["callsign"] == to and c["role"] == "atc"), None)
+                    if target and re.search(r"\batis\b", str(m["text"]), re.I):
+                        station = atis_stations().get(target["callsign"].split("_")[0])
+                        if station and station.get("atis"):
+                            await ws.send(json.dumps({"type": "chat", "from": station["callsign"],
+                                                      "to": call, "freq": station["freq"], "text": station["atis"]}))
+                        else:
+                            await ws.send(note("The airport's highest online position has no ATIS ready yet."))
+                        continue
                     out = json.dumps({"type": "chat", "from": call, "to": to, "freq": freq,
                                       "text": str(m["text"])[:500]})
                     targets = [w for w, c in clients.items() if w is not ws and
@@ -304,7 +347,8 @@ async def traffic():
     keys = ("callsign", "aircraft", "selcal", "plan", "freqs", "pos", "modec", "ident", "aircraft", "airline")
     while True:
         atis = []
-        for c in clients.values():
+        stations = atis_stations()
+        for c in stations.values():
             if c.get("atis"):
                 letter = re.search(r"information ([A-Z])", c["atis"])
                 atis.append({"icao": c["callsign"].split("_")[0], "letter": letter[1] if letter else "",
@@ -312,7 +356,15 @@ async def traffic():
         out = json.dumps({"type": "traffic", "atis": atis, "list": [
             {k: c.get(k) for k in keys} for c in clients.values() if c["role"] == "pilot"]})
         broadcast([w for w, c in clients.items() if c["role"] in ("radar", "atc", "pilot")], out)
-        for station in [c for c in clients.values() if c.get("atis")]:
+        active = [c for c in stations.values() if c.get("atis") and "atis_freq" in c]
+        active_calls = {c["callsign"] for c in active}
+        for c in clients.values():
+            if c["role"] == "pilot":
+                heard = c.setdefault("heard", {})
+                for call in list(heard):
+                    if call not in active_calls:
+                        del heard[call]
+        for station in active:
             for w, c in list(clients.items()):
                 heard = c.setdefault("heard", {})
                 if c["role"] != "pilot":
@@ -334,4 +386,5 @@ async def main():
         await keep_traffic_running()
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

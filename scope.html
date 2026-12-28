@@ -239,7 +239,11 @@ $("getwx").onclick = metar;
 setInterval(metar, 300000);
 
 const fields = ["s_name", "s_wid", "s_pos", "s_freq", "s_sb", "s_rwy"];
-let me = {}, atis = "", letter = -1, lastWx = "";
+let me = {}, atis = "", letter = -1, lastWx = "", atisOwner = "";
+function updateAtisVisibility() {
+  $("atis").hidden = !atis || !atisOwner || atisOwner !== $("call").value.trim().toUpperCase();
+  map.invalidateSize();
+}
 for (const f of fields) $(f).value = localStorage.getItem(f) || "";
 $("go").onclick = () => $("signin").showModal();
 $("signin").onclose = () => {
@@ -297,15 +301,16 @@ async function makeAtis() {
       q ? `QNH ${+q[1]}` : alt && `altimeter ${(alt[1] / 100).toFixed(2)}`,
       `advise on first contact you have information ${code}`].filter(Boolean).join(". ") + ".";
     $("atistext").textContent = atis;
-    $("atis").hidden = false;
-    map.invalidateSize();
+    updateAtisVisibility();
   } catch (e) { log("ATIS unavailable: METAR could not be loaded."); }
 }
 setInterval(makeAtis, 300000);
 function sendText(text, to) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({type: "chat", freq, to, text}));
 }
-$("sendatis").onclick = () => { sendText(atis, null); log("ATIS sent."); };
+$("sendatis").onclick = () => {
+  if (ws && ws.readyState === 1 && atis) ws.send(JSON.stringify({type: "atis_send"}));
+};
 
 function connect() {
   clearTimeout(retry);
@@ -321,12 +326,17 @@ function connect() {
     if (typeof e.data !== "string") return play(e.data);
     const m = JSON.parse(e.data);
     if (m.type === "traffic") show(m.list);
-    if (m.type === "chat" && m.to && atis && /\batis\b/i.test(m.text)) sendText(atis, m.from);
+    if (m.type === "controllers") {
+      atisOwner = (m.atis_owners || {})[me.area] || "";
+      updateAtisVisibility();
+    }
     if (m.type === "chat") log(`${m.from}${m.to ? " (private)" : ""}: ${m.text}`);
     if (m.type === "server") log("SERVER: " + m.text);
     if (m.type === "server" && m.text.startsWith("Welcome")) { joined = true; delay = 2; }
   };
   ws.onclose = e => {
+    atisOwner = "";
+    updateAtisVisibility();
     log(`Disconnected (code ${e.code}${e.reason ? ", " + e.reason : ""}).`);
     show([]);
     if (!joined) return;  // never got in: retrying would not help
