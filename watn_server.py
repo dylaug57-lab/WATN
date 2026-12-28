@@ -10,6 +10,68 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
 clients = {}  # websocket -> info
 
+FLIGHTBOARD_TOKEN = os.environ.get("WATN_FLIGHTBOARD_TOKEN", "")
+FLIGHTBOARD_FILE = Path(__file__).parent / "flightboard.json"
+FLIGHTBOARD_TTL = 24 * 60 * 60
+try:
+    filed_flights = json.loads(FLIGHTBOARD_FILE.read_text(encoding="utf-8"))
+    if not isinstance(filed_flights, dict):
+        filed_flights = {}
+except (OSError, ValueError):
+    filed_flights = {}
+
+
+def save_flightboard():
+    try:
+        temp = FLIGHTBOARD_FILE.with_suffix(".tmp")
+        temp.write_text(json.dumps(filed_flights), encoding="utf-8")
+        temp.replace(FLIGHTBOARD_FILE)
+    except OSError as e:
+        logging.warning("Could not save flight board: %s", e)
+
+
+def record_flight(call, plan, aircraft=""):
+    """Keep only public flight details for the airport board."""
+    if not isinstance(plan, dict):
+        return False
+    call = str(call).strip().upper()
+    dep, arr = (str(plan.get(k) or "").strip().upper() for k in ("departure", "arrival"))
+    if not re.fullmatch(r"[A-Z0-9]{2,12}", call) or not all(re.fullmatch(r"[A-Z0-9]{4}", x) for x in (dep, arr)):
+        return False
+    filed_flights[call] = {"callsign": call, "departure": dep, "arrival": arr,
+                           "aircraft": str(aircraft or plan.get("aircraft") or "")[:20].upper(),
+                           "updated": time.time()}
+    save_flightboard()
+    return True
+
+
+def flight_board():
+    now = time.time()
+    online = {c["callsign"]: c for c in clients.values() if c["role"] == "pilot"}
+    result = []
+    for call, flight in filed_flights.items():
+        if not isinstance(flight, dict) or (call not in online and now - flight.get("updated", 0) > FLIGHTBOARD_TTL):
+            continue
+        pilot = online.get(call)
+        pos = (pilot.get("pos") or {}) if pilot else {}
+        status = "Filed" if not pilot else "Flying" if pos.get("ground") == False else "Connected"
+        result.append({k: flight.get(k, "") for k in ("callsign", "departure", "arrival", "aircraft")} | {"status": status})
+    return result
+
+
+async def submit_flightboard(ws, message):
+    token = str(message.get("token", ""))
+    if not FLIGHTBOARD_TOKEN or not hmac.compare_digest(token.encode(), FLIGHTBOARD_TOKEN.encode()):
+        await ws.send(note("Flight board submission denied."))
+    elif message.get("action") == "cancel":
+        filed_flights.pop(str(message.get("callsign", "")).strip().upper(), None)
+        save_flightboard()
+        await ws.send(note("Flight cancelled."))
+    elif record_flight(message.get("callsign", ""), message.get("plan"), message.get("aircraft", "")):
+        await ws.send(note("Flight filed."))
+    else:
+        await ws.send(note("Invalid callsign or airport codes."))
+
 # Highest online position at each airport supplies its ATIS.
 ATIS_PRIORITY = {"DEL": 1, "GND": 2, "TWR": 3, "APP": 4, "DEP": 4,
                  "CTR": 5, "CTL": 5, "FSS": 5}
@@ -239,6 +301,8 @@ async def handler(ws):
             await ws.send(note("Wrong or missing key. Add ?key=YOURKEY to the address."))
             return await ws.close(4003, "Wrong or missing key")
         hello = json.loads(await ws.recv())
+        if hello.get("type") == "file_plan":
+            return await submit_flightboard(ws, hello)
         if hello.get("type") == "assign":
             return await assign(ws, hello)
         call = str(hello["callsign"]).upper()[:12]
@@ -265,6 +329,8 @@ async def handler(ws):
                       rating=roles.get(full_wid(hello.get("wid", "")), "S1"), since=int(time.time()),
                       wid=full_wid(hello.get("wid", "")), counted=time.time())
         me.update({k: hello.get(k) for k in ("aircraft", "selcal", "plan", "airline")})
+        if me["role"] == "pilot":
+            record_flight(call, me.get("plan"), me.get("aircraft"))
         clients[ws] = me
         await ws.send(note("Welcome to WATN."))
         broadcast(clients, roster())
@@ -279,6 +345,8 @@ async def handler(ws):
                 m = json.loads(raw)
                 if m["type"] == "position":
                     me.update(pos=m.get("pos"), modec=m.get("modec"), ident=m.get("ident"))
+                    if me["role"] == "pilot" and (me.get("pos") or {}).get("ground") == False:
+                        me["has_flown"] = True
                     me["freqs"] = [round(float(f), 3) for f in m["freqs"]]
                 elif m["type"] == "intercom" and me["role"] == "atc":
                     me["intercom"] = bool(m.get("on"))
@@ -299,6 +367,8 @@ async def handler(ws):
                                and m.get("to") in (None, c["callsign"])], json.dumps({**m, "from": call}))
                 elif m["type"] == "plan":
                     me["plan"] = m["plan"]
+                    if me["role"] == "pilot":
+                        record_flight(call, me["plan"], me.get("aircraft"))
                 elif m["type"] == "chat":
                     to, freq = m.get("to"), round(float(m.get("freq", 0)), 3)
                     target = next((c for c in clients.values() if c["callsign"] == to and c["role"] == "atc"), None)
@@ -328,6 +398,9 @@ async def handler(ws):
         gone = clients.pop(ws, None)
         if gone:
             bank(gone)
+            if gone["role"] == "pilot" and gone.get("has_flown"):
+                filed_flights.pop(gone["callsign"], None)
+                save_flightboard()
             broadcast(clients, roster())
             if gone["role"] == "atc":
                 await save_hours()
@@ -353,7 +426,7 @@ async def traffic():
                 letter = re.search(r"information ([A-Z])", c["atis"])
                 atis.append({"icao": c["callsign"].split("_")[0], "letter": letter[1] if letter else "",
                              "text": c["atis"], "by": c["callsign"]})
-        out = json.dumps({"type": "traffic", "atis": atis, "list": [
+        out = json.dumps({"type": "traffic", "atis": atis, "flights": flight_board(), "list": [
             {k: c.get(k) for k in keys} for c in clients.values() if c["role"] == "pilot"]})
         broadcast([w for w, c in clients.items() if c["role"] in ("radar", "atc", "pilot")], out)
         active = [c for c in stations.values() if c.get("atis") and "atis_freq" in c]
