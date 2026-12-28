@@ -1,9 +1,12 @@
 """WATN relay server. Passes messages between pilots and controllers."""
-import asyncio, hmac, json, os, re, time, urllib.request
+import asyncio, hmac, json, logging, os, re, sys, time, urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, quote
 from websockets.asyncio.server import serve, broadcast
 from websockets.exceptions import ConnectionClosed
+
+sys.stdout.reconfigure(line_buffering=True)  # show messages in the host's log at once
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
 clients = {}  # websocket -> info
 
@@ -40,9 +43,7 @@ async def web(connection, request):
     """Serve the radar and scope pages, and check the password on app connections."""
     url = urlsplit(request.path)
     if request.headers.get("Upgrade", "").lower() == "websocket":
-        if KEY and parse_qs(url.query).get("key") != [KEY]:
-            return connection.respond(403, "Wrong or missing key\n")
-        return None
+        return None  # the key is checked in handler, so the app can be told why
     name = url.path.strip("/") or "radar.html"
     if name == "health":  # for uptime monitors
         return connection.respond(200, "OK\n")
@@ -146,6 +147,11 @@ async def assign(ws, request):
 
 async def handler(ws):
     try:
+        print("Connection opened")
+        if KEY and parse_qs(urlsplit(ws.request.path).query).get("key") != [KEY]:
+            print("Refused: wrong or missing key")
+            await ws.send(note("Wrong or missing key. Add ?key=YOURKEY to the address."))
+            return await ws.close(4003, "Wrong or missing key")
         hello = json.loads(await ws.recv())
         if hello.get("type") == "assign":
             return await assign(ws, hello)
