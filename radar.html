@@ -158,8 +158,14 @@ $("go").onclick = () => {
 $("go").onclick();  // connect as soon as the page opens
 </script>
 <style>
-.atcpill{display:inline-block;transform:translate(-50%,8px);white-space:nowrap;background:#0f766e;color:#fff;
-  border:1px solid #5eead4;border-radius:12px;padding:2px 9px;font:bold 11px "Segoe UI",sans-serif;cursor:pointer}
+.atcmarkers{position:absolute;display:flex;align-items:center;gap:3px;transform:translate(-50%,8px);
+  white-space:nowrap;color:#fff;font:bold 12px "Segoe UI",sans-serif;cursor:pointer}
+.atcairport{background:#0d2427;border:1px solid #5eead4;border-radius:4px;padding:2px 5px}
+.atcpill{display:inline-flex;align-items:center;justify-content:center;min-width:19px;height:21px;
+  background:#0f766e;color:#fff;border:1px solid #ffffff80;border-radius:4px;font-weight:bold}
+.atcpill.delivery{background:#1769c2}
+.atcpill.ground{background:#16803c}
+.atcpill.tower{background:#c62828}
 .leaflet-popup-content-wrapper,.leaflet-popup-tip{background:#0d2427;color:#e8f4f4}
 .leaflet-popup-content{max-height:300px;overflow:auto;white-space:pre-wrap}
 .leaflet-popup-content h3{margin:0 0 6px;color:#35d0c5}
@@ -202,6 +208,16 @@ function details(title, list) {
   return box;
 }
 
+function facilityBadge(c) {
+  const known = {
+    Delivery: ["D", "delivery"], Ground: ["G", "ground"], Tower: ["T", "tower"]
+  };
+  const suffix = c.callsign.split("_").pop();
+  const fallback = {DEL: known.Delivery, GND: known.Ground, TWR: known.Tower};
+  const [letter, style] = known[c.facility] || fallback[suffix] || [suffix, ""];
+  return {letter, style, title: c.facility || suffix};
+}
+
 async function drawAtc() {
   const key = rosterKey;
   atcLayer.clearLayers();
@@ -231,11 +247,19 @@ async function drawAtc() {
       const spot = await airportSpot(code);
       if (key !== rosterKey) return;
       if (!spot) continue;
-      const roles = [...new Set(list.map(c => c.callsign.split("_").pop()))].join(" \u00b7 ");
-      const pill = document.createElement("span");
-      pill.className = "atcpill";
-      pill.textContent = `${code}  ${roles}`;
-      L.marker(spot, {icon: L.divIcon({html: pill, iconSize: [0, 0]}), zIndexOffset: 1000})
+      const markers = document.createElement("span");
+      markers.className = "atcmarkers";
+      add(markers, "span", code).className = "atcairport";
+      const seen = new Set();
+      for (const c of list) {
+        const badge = facilityBadge(c);
+        if (seen.has(badge.letter)) continue;
+        seen.add(badge.letter);
+        const pill = add(markers, "span", badge.letter);
+        pill.className = `atcpill ${badge.style}`;
+        pill.title = badge.title;
+      }
+      L.marker(spot, {icon: L.divIcon({html: markers, iconSize: [0, 0]}), zIndexOffset: 1000})
         .bindPopup(() => details(code + " controllers", list)).addTo(atcLayer);
     } catch (e) {}
   }
