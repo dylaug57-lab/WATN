@@ -317,8 +317,7 @@ function showAtis(list) {
   for (const a of list) {
     const box = add($("atis"), "details", "");
     add(box, "summary", `${a.icao} ATIS ${a.letter}`);
-    add(box, "p", a.text);
-    add(box, "p", "From " + a.by);
+    box.append(atisPreview(a, true));
     box.open = atisOpen.has(a.icao);
     box.ontoggle = () => box.open ? atisOpen.add(a.icao) : atisOpen.delete(a.icao);
   }
@@ -364,18 +363,18 @@ connectRadar();
 .atcpill.tower{background:#c62828}
 .atcpill.approach{background:#a86700}
 .atcpill.atis{background:#e87916;color:#fff}
-.atis-preview{width:380px;max-width:70vw;color:#eee;font:12px/1.5 "Segoe UI",sans-serif}
-.atis-preview h3{color:#fff;font-size:15px;border-bottom:1px solid #425052;padding-bottom:7px;margin:0 0 7px}
-.atis-preview .atis-meta{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-bottom:7px}
-.atis-preview .atis-freq{color:#65aaff}
+.atis-preview{width:380px;max-width:70vw;color:#eee;font:13px/1.45 "Segoe UI",sans-serif}
+#atis .atis-preview{width:auto;max-width:none;padding:7px;background:#171717;border:1px solid #383838;border-radius:6px}
+#atis summary{color:#eee}
+.atis-preview .controller-meta{margin-bottom:8px}
 .atis-preview .atis-letter{background:#3a4143;color:#fff;border-radius:3px;padding:1px 5px;font-weight:bold}
-.atis-preview .atis-line{margin:3px 0;overflow-wrap:anywhere}
+.atis-preview .atis-line{margin:4px 0;overflow-wrap:anywhere}
 .radar-hover-card{position:fixed;z-index:3000;display:none;max-width:min(420px,calc(100vw - 20px));
   background:#171717;color:#eee;border:1px solid #383838;border-radius:7px;padding:10px 12px;
   box-shadow:0 5px 18px #0009;font:13px/1.45 "Segoe UI",sans-serif}
-.radar-hover-card .controller-heading{display:flex;align-items:center;justify-content:space-between;gap:20px;
+.controller-heading{display:flex;align-items:center;justify-content:space-between;gap:20px;
   color:#fff;font-size:16px;font-weight:600;border-bottom:1px solid #383838;padding-bottom:6px;margin-bottom:7px}
-.radar-hover-card .controller-close{border:0;background:none;color:#ddd;padding:0 3px;font-size:19px;cursor:pointer}
+.controller-close{border:0;background:none;color:#ddd;padding:0 3px;font-size:19px;cursor:pointer}
 .controller-meta{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .controller-frequency{color:#69a9ff}
 .controller-rating{background:#2563eb;color:white;border-radius:3px;padding:1px 5px;font-weight:600}
@@ -474,17 +473,23 @@ function controllerCard(c, code) {
   add(meta, "span", c.name || "Controller");
   if (c.rating) add(meta, "span", c.rating).className = "controller-rating";
   add(box, "div", `${airport} ${role} [${code}]`).className = "controller-description";
+  cardFooter(box, c.since);
+  return box;
+}
+
+function cardFooter(box, since) {
   const feedback = add(box, "div", "");
   feedback.className = "controller-feedback";
   const link = add(feedback, "a", "Leave feedback");
   link.href = "https://discord.gg/pps83KZMH7";
   link.target = "_blank";
   link.rel = "noopener noreferrer";
-  const mins = Math.max(0, Math.floor((Date.now() / 1000 - (c.since || Date.now() / 1000)) / 60));
-  const time = add(box, "div", "Time online: ");
-  time.className = "controller-time";
-  add(time, "b", `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`);
-  return box;
+  if (since) {
+    const mins = Math.max(0, Math.floor((Date.now() / 1000 - since) / 60));
+    const time = add(box, "div", "Time online: ");
+    time.className = "controller-time";
+    add(time, "b", `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`);
+  }
 }
 
 function details(title, list) {
@@ -500,20 +505,30 @@ function details(title, list) {
   return box;
 }
 
-function atisPreview(a) {
+function atisPreview(a, inline = false) {
   const box = document.createElement("div");
   box.className = "atis-preview";
   const airport = ukAirports[a.icao] ? ukAirports[a.icao][2].replace(/ Airport$/i, "") : a.icao;
-  add(box, "h3", airport + " ATIS");
+  const heading = add(box, "div", "");
+  heading.className = "controller-heading";
+  add(heading, "span", airport + " ATIS");
+  if (!inline) {
+    const close = add(heading, "button", "×");
+    close.className = "controller-close";
+    close.setAttribute("aria-label", "Close ATIS details");
+    close.onclick = hideRadarHover;
+  }
+  const controller = roster.find(c => c.callsign === a.by) || {};
   const meta = add(box, "div", "");
-  meta.className = "atis-meta";
+  meta.className = "controller-meta";
   add(meta, "b", a.by || a.icao + "_ATIS");
-  if (Number(a.freq) > 0) add(meta, "span", Number(a.freq).toFixed(3)).className = "atis-freq";
-  if (a.name) add(meta, "span", a.name);
-  if (a.rating) add(meta, "span", a.rating).className = "atis-letter";
+  if (Number(a.freq) > 0) add(meta, "span", Number(a.freq).toFixed(3)).className = "controller-frequency";
+  if (a.name || controller.name) add(meta, "span", a.name || controller.name);
+  if (a.rating || controller.rating) add(meta, "span", a.rating || controller.rating).className = "controller-rating";
   if (a.letter) add(meta, "span", "Info " + a.letter).className = "atis-letter";
   const lines = String(a.text || "").replace(/\.\s+(?=[A-Za-z])/g, ".\n").split(/\r?\n/);
   for (const line of lines) if (line.trim()) add(box, "div", line.trim().toUpperCase()).className = "atis-line";
+  cardFooter(box, controller.since);
   return box;
 }
 
