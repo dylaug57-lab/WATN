@@ -748,3 +748,60 @@ $("load").onclick = async () => {
   if (!lowPower) patch.addTo(map);
 };
 </script>
+
+<style id="watn-interface-theme">
+/* WATN interface theme */
+:root {
+  color-scheme: dark;
+  --watn-bg: #101010;
+  --watn-surface: #171717;
+  --watn-raised: #222222;
+  --watn-border: #383838;
+  --watn-text: #eeeeee;
+  --watn-muted: #b3b3b3;
+  --watn-blue: #69a9ff;
+  --watn-accent: #4fd1c5;
+  --watn-font: "Segoe UI", system-ui, sans-serif;
+  --watn-mono: Consolas, "Cascadia Mono", monospace;
+}
+html, body { color: var(--watn-text); font-family: var(--watn-font); }
+input, select, button, textarea {
+  font-family: var(--watn-font);
+  color: var(--watn-text);
+  background: var(--watn-raised);
+  border: 1px solid var(--watn-border);
+  border-radius: 5px;
+}
+input, select, textarea { padding: 6px 8px; }
+input[type="checkbox"] { accent-color: var(--watn-accent); }
+input::placeholder, textarea::placeholder { color: var(--watn-muted); }
+button { padding: 6px 10px; cursor: pointer; font-weight: 600; }
+button:hover { background: #303030; border-color: #555; }
+button:disabled { opacity: .55; cursor: default; }
+button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+  outline: 2px solid var(--watn-blue); outline-offset: 2px;
+}
+a { color: var(--watn-blue); }
+
+html, body { background: var(--watn-bg); font-size: 14px; }
+header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  padding: 8px 12px; background: var(--watn-surface); border-bottom: 1px solid var(--watn-border);
+}
+header label { color: var(--watn-muted); }
+#go, #load, #getwx { border-color: #395674; }
+#go:hover, #load:hover, #getwx:hover { background: #27384b; }
+#map { min-height: 160px; }
+#log {
+  background: var(--watn-surface); color: #d7d7d7; font: 13px/1.45 var(--watn-mono);
+  border-top: 1px solid var(--watn-border); padding: 8px 12px;
+}
+#text { border-radius: 0; padding: 9px 12px; }
+#card, dialog, #atis {
+  background: var(--watn-surface); color: var(--watn-text); border: 1px solid var(--watn-border);
+  border-radius: 8px; box-shadow: 0 4px 14px #0006;
+}
+dialog { font-family: var(--watn-font); }
+#atis { padding: 8px 12px; }
+
+</style>

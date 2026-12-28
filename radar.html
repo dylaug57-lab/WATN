@@ -671,3 +671,56 @@ show = list => {
   if (!ws || ws.readyState !== 1) { roster = []; rosterKey = ""; atcLayer.clearLayers(); atcBadgeViews.clear(); syncAirportLabels([]); }
 };
 </script>
+
+<style id="watn-interface-theme">
+/* WATN interface theme */
+:root {
+  color-scheme: dark;
+  --watn-bg: #101010;
+  --watn-surface: #171717;
+  --watn-raised: #222222;
+  --watn-border: #383838;
+  --watn-text: #eeeeee;
+  --watn-muted: #b3b3b3;
+  --watn-blue: #69a9ff;
+  --watn-accent: #4fd1c5;
+  --watn-font: "Segoe UI", system-ui, sans-serif;
+  --watn-mono: Consolas, "Cascadia Mono", monospace;
+}
+html, body { color: var(--watn-text); font-family: var(--watn-font); }
+input, select, button, textarea {
+  font-family: var(--watn-font);
+  color: var(--watn-text);
+  background: var(--watn-raised);
+  border: 1px solid var(--watn-border);
+  border-radius: 5px;
+}
+input, select, textarea { padding: 6px 8px; }
+input[type="checkbox"] { accent-color: var(--watn-accent); }
+input::placeholder, textarea::placeholder { color: var(--watn-muted); }
+button { padding: 6px 10px; cursor: pointer; font-weight: 600; }
+button:hover { background: #303030; border-color: #555; }
+button:disabled { opacity: .55; cursor: default; }
+button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+  outline: 2px solid var(--watn-blue); outline-offset: 2px;
+}
+a { color: var(--watn-blue); }
+
+.panel {
+  background: #171717f5; border: 1px solid var(--watn-border);
+  border-radius: 8px; box-shadow: 0 4px 14px #0005;
+}
+header b, #card h2, #airportBoard h2 { color: var(--watn-text); }
+#status { color: var(--watn-muted); }
+.online-count, .atcairport, .airport-code {
+  background: var(--watn-raised); border-color: var(--watn-border);
+}
+.online-count { color: var(--watn-muted); border-radius: 6px; }
+.online-count strong, #airportBoard h3 { color: var(--watn-accent); }
+#list div, #airportBoard .flight-row { border-color: var(--watn-border); }
+#list div:hover, #atis summary:hover { background: var(--watn-raised); }
+#atis summary { color: var(--watn-text); border-radius: 5px; }
+#airportBoard .airport-name, #airportBoard .flight-meta { color: var(--watn-muted); }
+.radar-hover-card { background: var(--watn-surface); border-color: var(--watn-border); }
+
+</style>
