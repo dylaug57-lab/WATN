@@ -311,6 +311,7 @@ function showAtis(list) {
   const now = JSON.stringify(list);
   if (now === atisSeen) return;  // don't redraw while someone is reading
   atisSeen = now;
+  refreshAtisBadges(list);
   $("atis").replaceChildren();
   for (const a of list) {
     const box = add($("atis"), "details", "");
@@ -354,12 +355,20 @@ connectRadar();
   white-space:nowrap;color:#fff;font:bold 12px "Segoe UI",sans-serif;cursor:pointer}
 .atcairport{background:#0d2427;border:1px solid #5eead4;border-radius:4px;padding:2px 5px}
 .atcroles{display:flex;align-items:center;gap:3px}
+.atcroles:empty{display:none}
 .atcpill{display:inline-flex;align-items:center;justify-content:center;min-width:19px;height:21px;
   background:#0f766e;color:#fff;border:1px solid #ffffff80;border-radius:4px;font-weight:bold}
 .atcpill.delivery{background:#1769c2}
 .atcpill.ground{background:#16803c}
 .atcpill.tower{background:#c62828}
 .atcpill.approach{background:#a86700}
+.atcpill.atis{background:#e87916;color:#fff}
+.atis-preview{width:380px;max-width:70vw;color:#eee;font:12px/1.5 "Segoe UI",sans-serif}
+.atis-preview h3{color:#fff;font-size:15px;border-bottom:1px solid #425052;padding-bottom:7px;margin:0 0 7px}
+.atis-preview .atis-meta{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-bottom:7px}
+.atis-preview .atis-freq{color:#65aaff}
+.atis-preview .atis-letter{background:#3a4143;color:#fff;border-radius:3px;padding:1px 5px;font-weight:bold}
+.atis-preview .atis-line{margin:3px 0;overflow-wrap:anywhere}
 .leaflet-tooltip.atc-hover{background:#0d2427;color:#e8f4f4;border:1px solid #397075;
   box-shadow:0 3px 12px #0008;white-space:normal;max-width:320px;padding:8px 10px}
 .atc-hover h3{color:#5eead4;font-size:14px;margin:0 0 4px}
@@ -375,6 +384,7 @@ connectRadar();
 <script>
 // Show who is controlling: a label at each staffed airport and a shaded sector
 const atcLayer = L.layerGroup().addTo(map), cache = {};
+const atcBadgeViews = new Map();
 let roster = [], rosterKey = "";
 const RAW = "https://raw.githubusercontent.com/";
 const fetchOnce = url => cache[url] ||= fetch(url).then(r => r.ok ? r.text() : Promise.reject(r.status));
@@ -412,6 +422,53 @@ function details(title, list) {
   return box;
 }
 
+function atisPreview(a) {
+  const box = document.createElement("div");
+  box.className = "atis-preview";
+  const airport = ukAirports[a.icao] ? ukAirports[a.icao][2].replace(/ Airport$/i, "") : a.icao;
+  add(box, "h3", airport + " ATIS");
+  const meta = add(box, "div", "");
+  meta.className = "atis-meta";
+  add(meta, "b", a.by || a.icao + "_ATIS");
+  if (Number(a.freq) > 0) add(meta, "span", Number(a.freq).toFixed(3)).className = "atis-freq";
+  if (a.name) add(meta, "span", a.name);
+  if (a.rating) add(meta, "span", a.rating).className = "atis-letter";
+  if (a.letter) add(meta, "span", "Info " + a.letter).className = "atis-letter";
+  const lines = String(a.text || "").replace(/\.\s+(?=[A-Za-z])/g, ".\n").split(/\r?\n/);
+  for (const line of lines) if (line.trim()) add(box, "div", line.trim().toUpperCase()).className = "atis-line";
+  return box;
+}
+
+function updateAtisBadge(view, atis) {
+  view.atis = atis || null;
+  if (!atis) {
+    if (view.badge) view.badge.remove();
+    view.badge = null;
+    view.hoveringAtis = false;
+    return;
+  }
+  if (view.badge) return;
+  const badge = add(view.roles, "span", "A");
+  badge.className = "atcpill atis";
+  badge.setAttribute("aria-label", "Airport ATIS");
+  badge.addEventListener("mouseover", () => {
+    view.hoveringAtis = true;
+    if (view.marker.getTooltip()) view.marker.getTooltip().update();
+  });
+  badge.addEventListener("mouseout", () => {
+    view.hoveringAtis = false;
+    if (view.marker.getTooltip()) view.marker.getTooltip().update();
+  });
+  view.badge = badge;
+}
+
+function refreshAtisBadges(list) {
+  for (const [code, view] of atcBadgeViews) {
+    updateAtisBadge(view, list.find(a => a.icao === code && a.text));
+    if (view.hoveringAtis && view.marker.getTooltip()) view.marker.getTooltip().update();
+  }
+}
+
 function facilityBadge(c) {
   const known = {
     Delivery: ["D", "delivery"], Ground: ["G", "ground"], Tower: ["T", "tower"]
@@ -447,6 +504,7 @@ async function drawApproach(code, controllers, key) {
 async function drawAtc() {
   const key = rosterKey;
   atcLayer.clearLayers();
+  atcBadgeViews.clear();
   const airports = {}, approaches = {};
   for (const c of roster) {
     const area = c.callsign.split("_")[0];
@@ -491,9 +549,12 @@ async function drawAtc() {
         });
         pill.addEventListener("mouseout", () => { hovered = null; });
       }
-      if (!roles.childElementCount) roles.remove();
       const marker = L.marker(spot, {icon: L.divIcon({html: markers, iconSize: [0, 0]}), zIndexOffset: 1000}).addTo(atcLayer);
-      marker.bindTooltip(() => details(hovered ? hovered.callsign : code + " controllers", hovered ? [hovered] : list),
+      const view = {roles, marker, badge: null, atis: null, hoveringAtis: false};
+      atcBadgeViews.set(code, view);
+      updateAtisBadge(view, JSON.parse(atisSeen).find(a => a.icao === code && a.text));
+      marker.bindTooltip(() => view.hoveringAtis && view.atis ? atisPreview(view.atis) :
+        details(hovered ? hovered.callsign : code + " controllers", hovered ? [hovered] : list),
         {className: "atc-hover", direction: "top", offset: [0, 0]});
       marker.on("click", () => openAirport(code));
     } catch (e) {}
@@ -511,6 +572,6 @@ showAtc = list => {
 const showPlanes = show;
 show = list => {
   showPlanes(list);
-  if (!ws || ws.readyState !== 1) { roster = []; rosterKey = ""; atcLayer.clearLayers(); syncAirportLabels([]); }
+  if (!ws || ws.readyState !== 1) { roster = []; rosterKey = ""; atcLayer.clearLayers(); atcBadgeViews.clear(); syncAirportLabels([]); }
 };
 </script>

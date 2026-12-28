@@ -425,7 +425,8 @@ async def traffic():
             if c.get("atis"):
                 letter = re.search(r"information ([A-Z])", c["atis"])
                 atis.append({"icao": c["callsign"].split("_")[0], "letter": letter[1] if letter else "",
-                             "text": c["atis"], "by": c["callsign"]})
+                             "text": c["atis"], "by": c["callsign"], "freq": c.get("atis_freq"),
+                             "name": c.get("name"), "rating": c.get("rating")})
         out = json.dumps({"type": "traffic", "atis": atis, "flights": flight_board(), "list": [
             {k: c.get(k) for k in keys} for c in clients.values() if c["role"] == "pilot"]})
         broadcast([w for w, c in clients.items() if c["role"] in ("radar", "atc", "pilot")], out)
