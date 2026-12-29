@@ -1,5 +1,5 @@
 """WATN relay server. Passes messages between pilots and controllers."""
-import asyncio, hmac, json, logging, os, re, sys, time, urllib.request
+import asyncio, hmac, json, logging, math, os, re, sys, time, urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, quote
 from websockets.asyncio.server import serve, broadcast
@@ -9,6 +9,51 @@ sys.stdout.reconfigure(line_buffering=True)  # show messages in the host's log a
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
 clients = {}  # websocket -> info
+
+TRACK_POINTS = 4000
+
+
+def track_distance_nm(a, b):
+    lat1, lon1, lat2, lon2 = map(math.radians, (*a, *b))
+    h = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    return 3440.065 * 2 * math.asin(math.sqrt(min(1, max(0, h))))
+
+
+def record_track(pilot, pos, now=None):
+    """Keep sampled flight history in memory for connected pilots."""
+    now = time.monotonic() if now is None else now
+    try:
+        lat, lon = float(pos["lat"]), float(pos["lon"])
+        if not (math.isfinite(lat) and math.isfinite(lon) and abs(lat) <= 90 and abs(lon) <= 180):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        pilot["_track_last"] = None
+        return
+    point = [lat, lon]
+    segments = pilot.setdefault("_track", [])
+    last = pilot.get("_track_last")
+    if last:
+        previous, when = last
+        elapsed = now - when
+        distance = track_distance_nm(previous, point)
+        if elapsed <= 60 and distance <= max(20, elapsed * 0.5):
+            if distance < 0.3 and (elapsed < 15 or distance < 0.05):
+                return
+            segments[-1].append(point)
+        else:
+            segments.append([point])  # Do not draw across a teleport or long outage.
+    else:
+        segments.append([point])
+    pilot["_track_last"] = (point, now)
+    while len(segments) > 20:
+        segments.pop(0)
+    excess = sum(map(len, segments)) - TRACK_POINTS
+    while excess > 0 and segments:
+        if len(segments[0]) <= excess:
+            excess -= len(segments.pop(0))
+        else:
+            del segments[0][:excess]
+            excess = 0
 
 FLIGHTBOARD_TOKEN = os.environ.get("WATN_FLIGHTBOARD_TOKEN", "")
 FLIGHTBOARD_FILE = Path(__file__).parent / "flightboard.json"
@@ -378,9 +423,17 @@ async def handler(ws):
                 m = json.loads(raw)
                 if m["type"] == "position":
                     me.update(pos=m.get("pos"), modec=m.get("modec"), ident=m.get("ident"))
+                    if me["role"] == "pilot":
+                        record_track(me, me.get("pos"))
                     if me["role"] == "pilot" and (me.get("pos") or {}).get("ground") == False:
                         me["has_flown"] = True
                     me["freqs"] = [round(float(f), 3) for f in m["freqs"]]
+                elif m["type"] == "track_request" and me["role"] == "radar":
+                    target_call = str(m.get("callsign", "")).upper()[:12]
+                    target = next((c for c in clients.values()
+                                   if c["role"] == "pilot" and c["callsign"] == target_call), None)
+                    await ws.send(json.dumps({"type": "track", "callsign": target_call,
+                                              "segments": target.get("_track", []) if target else []}))
                 elif m["type"] == "intercom" and me["role"] == "atc":
                     me["intercom"] = bool(m.get("on"))
                 elif m["type"] == "atis" and me["role"] == "atc":
