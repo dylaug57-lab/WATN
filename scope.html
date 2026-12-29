@@ -61,7 +61,28 @@ const map = L.map("map", {zoomSnap: 0.25, zoomDelta: 0.25, wheelPxPerZoomLevel: 
 map.attributionControl.addAttribution("Airport data &copy; OpenStreetMap contributors");
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 19}).addTo(map);
 const airport = L.layerGroup().addTo(map), traffic = L.layerGroup().addTo(map);
-let ws, freq, joined = false, retry, delay = 2;
+let ws, freq, joined = false, wanted = false, retry, delay = 2;
+function setConnectionButton(label) {
+  $("go").textContent = label;
+  $("go").classList.toggle("disconnect", label !== "Connect");
+}
+function disconnectScope() {
+  wanted = joined = false;
+  clearTimeout(retry);
+  if (ws) {
+    ws.onopen = ws.onmessage = ws.onclose = null;
+    ws.close();
+    ws = null;
+  }
+  talk(false);
+  if (micSource) { micSource.disconnect(); micSource = null; }
+  if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+  atisOwner = "";
+  updateAtisVisibility();
+  show([]);
+  setConnectionButton("Connect");
+  log("Disconnected.");
+}
 const session = Math.random().toString(36).slice(2);
 function log(t) { $("log").textContent += t + "\n"; $("log").scrollTop = 1e9; }
 function textEl(t) { const s = document.createElement("span"); s.textContent = t; return s; }
@@ -256,7 +277,7 @@ $("signin").onclose = () => {
   $("fac").value = {DEL: "Delivery", GND: "Ground", TWR: "Tower", APP: "Approach/Departure",
     DEP: "Approach/Departure", CTR: "Center", CTL: "Center", FSS: "Center"}[type] || "Tower";
   $("fac").onchange();
-  joined = false; delay = 2;
+  joined = false; wanted = true; delay = 2;
   connect();
   atis = lastWx = ""; letter = -1; $("atis").hidden = true;
   if (/^[A-Z]{4}$/.test(area)) {
@@ -313,9 +334,15 @@ $("sendatis").onclick = () => {
 };
 
 function connect() {
+  if (!wanted) return;
   clearTimeout(retry);
   freq = Math.round(parseFloat($("freq").value) * 1000) / 1000;
-  if (!$("call").value.trim() || !freq) return log("Enter a callsign and frequency.");
+  if (!$("call").value.trim() || !freq) {
+    wanted = false;
+    setConnectionButton("Connect");
+    return log("Enter a callsign and frequency.");
+  }
+  setConnectionButton("Cancel");
   if (ws) { ws.onclose = null; ws.close(); }
   ws = new WebSocket($("server").value);
   ws.onopen = () => ws.send(JSON.stringify({type: "hello", role: "atc",
@@ -332,14 +359,21 @@ function connect() {
     }
     if (m.type === "chat") log(`${m.from}${m.to ? " (private)" : ""}: ${m.text}`);
     if (m.type === "server") log("SERVER: " + m.text);
-    if (m.type === "server" && m.text.startsWith("Welcome")) { joined = true; delay = 2; }
+    if (m.type === "server" && m.text.startsWith("Welcome")) {
+      joined = true; delay = 2; setConnectionButton("Disconnect");
+    }
   };
   ws.onclose = e => {
     atisOwner = "";
     updateAtisVisibility();
     log(`Disconnected (code ${e.code}${e.reason ? ", " + e.reason : ""}).`);
     show([]);
-    if (!joined) return;  // never got in: retrying would not help
+    if (!wanted || !joined) {
+      wanted = false;
+      setConnectionButton("Connect");
+      return;
+    }
+    setConnectionButton("Cancel");
     log(`Reconnecting in ${delay} seconds...`);
     retry = setTimeout(connect, delay * 1000);
     delay = Math.min(delay * 2, 30);
@@ -378,7 +412,11 @@ async function listMics() {
   if ($("mic").selectedIndex < 0) $("mic").value = "";
 }
 async function startAudio() {
-  if (audio) { audio.resume(); if (recorder) recorder.resume(); return; }
+  if (audio) {
+    audio.resume(); if (recorder) recorder.resume();
+    if (!micStream && recorder) try { await useMic(); } catch (e) { log("Microphone not available: " + e.message); }
+    return;
+  }
   audio = new AudioContext({sampleRate: 8000});  // playback
   try {
     recorder = new AudioContext();  // record at the computer's own rate, then convert
@@ -639,10 +677,16 @@ connect = () => {
 // One click signs in; five quick clicks open role assignment
 let clicks = 0, clickTimer;
 $("go").onclick = () => {
+  if (wanted) {
+    clearTimeout(clickTimer);
+    clicks = 0;
+    disconnectScope();
+    return;
+  }
   clicks++;
   clearTimeout(clickTimer);
   clickTimer = setTimeout(() => {
-    $(clicks >= 5 ? "rating" : "signin").showModal();
+    if (!wanted) $(clicks >= 5 ? "rating" : "signin").showModal();
     clicks = 0;
   }, 500);
 };
@@ -803,5 +847,7 @@ header label { color: var(--watn-muted); }
 }
 dialog { font-family: var(--watn-font); }
 #atis { padding: 8px 12px; }
+#go.disconnect { color: #fff; background: #a52828; border-color: #c64141; }
+#go.disconnect:hover { background: #bf3030; }
 
 </style>
