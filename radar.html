@@ -403,6 +403,7 @@ connectRadar();
 // Show who is controlling: a label at each staffed airport and a shaded sector
 const atcLayer = L.layerGroup().addTo(map), cache = {};
 const atcBadgeViews = new Map();
+const centerAtisLayer = L.layerGroup().addTo(map);
 const approachCircles = new Set();
 let overlapFrame = null;
 
@@ -548,7 +549,7 @@ function details(title, list) {
 function atisPreview(a, inline = false) {
   const box = document.createElement("div");
   box.className = "atis-preview";
-  const airport = ukAirports[a.icao] ? ukAirports[a.icao][2].replace(/ Airport$/i, "") : a.icao;
+  const airport = (a.airport_name || (ukAirports[a.icao] && ukAirports[a.icao][2]) || a.icao).replace(/ Airport$/i, "");
   const heading = add(box, "div", "");
   heading.className = "controller-heading";
   add(heading, "span", airport + " ATIS");
@@ -601,6 +602,24 @@ function refreshAtisBadges(list) {
     updateAtisBadge(view, list.find(a => a.icao === code && a.text));
     if (view.hoveringAtis && view.atis && radarHoverOwner === view.marker) showRadarHover(atisPreview(view.atis), null, view.marker);
   }
+  refreshCenterAtisMarkers(list);
+}
+
+function refreshCenterAtisMarkers(list) {
+  centerAtisLayer.clearLayers();
+  const local = new Set(roster.map(c => c.callsign.split("_")[0]));
+  for (const a of list) {
+    if (local.has(a.icao) || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
+    const badge = document.createElement("span");
+    badge.className = "atcpill atis";
+    badge.textContent = "A";
+    badge.setAttribute("aria-label", a.icao + " airport ATIS");
+    const marker = L.marker([a.lat, a.lon], {icon: L.divIcon({html: badge, iconSize: [21, 21],
+      iconAnchor: [10, -10]}), zIndexOffset: 800}).addTo(centerAtisLayer);
+    marker.on("mouseover", e => showRadarHover(atisPreview(a), e, marker));
+    marker.on("mouseout", scheduleRadarHoverClose);
+    marker.on("click", () => openAirport(a.icao));
+  }
 }
 
 function facilityBadge(c) {
@@ -645,6 +664,7 @@ async function drawAtc() {
   approachCircles.clear();
   scheduleAirportOverlapCheck();
   atcBadgeViews.clear();
+  refreshCenterAtisMarkers(JSON.parse(atisSeen));
   const airports = {}, approaches = {};
   for (const c of roster) {
     const area = c.callsign.split("_")[0];
@@ -712,7 +732,7 @@ showAtc = list => {
 const showPlanes = show;
 show = list => {
   showPlanes(list);
-  if (!ws || ws.readyState !== 1) { roster = []; rosterKey = ""; atcLayer.clearLayers(); approachCircles.clear(); atcBadgeViews.clear(); syncAirportLabels([]); }
+  if (!ws || ws.readyState !== 1) { roster = []; rosterKey = ""; atcLayer.clearLayers(); centerAtisLayer.clearLayers(); approachCircles.clear(); atcBadgeViews.clear(); syncAirportLabels([]); }
 };
 </script>
 

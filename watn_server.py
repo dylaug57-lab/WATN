@@ -96,6 +96,28 @@ def atis_stations():
     return {airport: entry[1] for airport, entry in best.items()}
 
 
+def published_atis():
+    """Local positions take priority over a Center's airport broadcasts."""
+    local = atis_stations()
+    result = {}
+    for airport, c in local.items():
+        if c.get("atis"):
+            result[airport] = {"icao": airport, "text": c["atis"], "by": c["callsign"],
+                               "freq": c.get("atis_freq"), "name": c.get("name"), "rating": c.get("rating")}
+    centers = sorted((c for c in clients.values() if c.get("role") == "atc" and c.get("facility") == "Center"),
+                     key=lambda c: c["callsign"])
+    for c in centers:
+        for airport, item in c.get("airport_atis", {}).items():
+            if airport in local or airport in result:
+                continue
+            result[airport] = {**item, "icao": airport, "by": c["callsign"],
+                               "name": c.get("name"), "rating": c.get("rating")}
+    for item in result.values():
+        letter = re.search(r"information ([A-Z])", item["text"], re.I)
+        item["letter"] = letter[1].upper() if letter else ""
+    return list(result.values())
+
+
 def roster():
     return json.dumps({"type": "controllers", "atis_owners": {
         airport: c["callsign"] for airport, c in atis_stations().items()}, "list": [
@@ -149,7 +171,7 @@ async def web(connection, request):
     if name == "metar":
         query = parse_qs(url.query)
         code = query.get("ids", [""])[0].upper()
-        if (KEY and query.get("key") != [KEY]) or not re.fullmatch("[A-Z0-9]{4}", code):
+        if (KEY and query.get("key") != [KEY]) or not re.fullmatch(r"[A-Z0-9]{4}(?:,[A-Z0-9]{4}){0,49}", code):
             return connection.respond(403, "Not allowed\n")
         try:
             return connection.respond(200, await asyncio.to_thread(fetch_metar, code))
@@ -352,6 +374,19 @@ async def handler(ws):
                     me["intercom"] = bool(m.get("on"))
                 elif m["type"] == "atis" and me["role"] == "atc":
                     me.update(atis=str(m["text"])[:800], atis_freq=round(float(m["freq"]), 3))
+                elif m["type"] == "atis_batch" and me["role"] == "atc" and me.get("facility") == "Center":
+                    batch = {}
+                    for item in m.get("airports", [])[:60]:
+                        airport = str(item.get("icao", "")).upper()
+                        if not re.fullmatch(r"E[GI][A-Z]{2}", airport) or not item.get("text"):
+                            continue
+                        freq = round(float(item.get("freq") or 0), 3)
+                        lat, lon = float(item["lat"]), float(item["lon"])
+                        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                            continue
+                        batch[airport] = {"text": str(item["text"])[:800], "freq": freq if 118 <= freq <= 137 else 0,
+                                          "lat": lat, "lon": lon, "airport_name": str(item.get("name", airport))[:80]}
+                    me["airport_atis"] = batch
                 elif m["type"] == "atis_send" and me["role"] == "atc":
                     airport = call.split("_")[0]
                     if atis_stations().get(airport) is not me:
@@ -419,19 +454,12 @@ async def traffic():
     """Send every pilot's latest data to the radar pages once a second."""
     keys = ("callsign", "aircraft", "selcal", "plan", "freqs", "pos", "modec", "ident", "aircraft", "airline")
     while True:
-        atis = []
-        stations = atis_stations()
-        for c in stations.values():
-            if c.get("atis"):
-                letter = re.search(r"information ([A-Z])", c["atis"])
-                atis.append({"icao": c["callsign"].split("_")[0], "letter": letter[1] if letter else "",
-                             "text": c["atis"], "by": c["callsign"], "freq": c.get("atis_freq"),
-                             "name": c.get("name"), "rating": c.get("rating")})
+        atis = published_atis()
         out = json.dumps({"type": "traffic", "atis": atis, "flights": flight_board(), "list": [
             {k: c.get(k) for k in keys} for c in clients.values() if c["role"] == "pilot"]})
         broadcast([w for w, c in clients.items() if c["role"] in ("radar", "atc", "pilot")], out)
-        active = [c for c in stations.values() if c.get("atis") and "atis_freq" in c]
-        active_calls = {c["callsign"] for c in active}
+        active = [a for a in atis if a.get("freq")]
+        active_calls = {a["icao"] for a in active}
         for c in clients.values():
             if c["role"] == "pilot":
                 heard = c.setdefault("heard", {})
@@ -443,11 +471,11 @@ async def traffic():
                 heard = c.setdefault("heard", {})
                 if c["role"] != "pilot":
                     continue
-                if station["atis_freq"] not in c["freqs"]:
-                    heard.pop(station["callsign"], None)  # read again after retuning
-                elif heard.get(station["callsign"]) != station["atis"]:
-                    heard[station["callsign"]] = station["atis"]
-                    broadcast([w], json.dumps({"type": "atis", "text": station["atis"]}))
+                if station["freq"] not in c["freqs"]:
+                    heard.pop(station["icao"], None)  # read again after retuning
+                elif heard.get(station["icao"]) != station["text"]:
+                    heard[station["icao"]] = station["text"]
+                    broadcast([w], json.dumps({"type": "atis", "text": station["text"]}))
         await asyncio.sleep(0.25)
 
 

@@ -40,6 +40,10 @@ dialog::backdrop{background:#000a}
 <input id="fixes" type="file" title="Optional: newer earth_fix.dat file">
 <input id="wx" placeholder="METAR: EGCC" size="12"><button id="getwx">Get METAR</button> <b id="metar"></b></header>
 <div id="atis" hidden><span id="atistext"></span> <button id="sendatis">Send on frequency</button></div>
+<details id="centerAtis" hidden><summary>Center airport ATIS</summary>
+  <p>Wind-favoured runways are suggestions. Enter confirmed runways and ATIS frequencies below.</p>
+  <div id="centerAtisRows"></div>
+</details>
 <dialog id="signin"><form method="dialog">
 <b>Controller sign in</b><p>At the moment you can only control airports in the UK and Ireland.</p>
 <label>Full name<input id="s_name" required></label>
@@ -68,6 +72,10 @@ function setConnectionButton(label) {
 }
 function disconnectScope() {
   wanted = joined = false;
+  centerRunKey++;
+  centerBroadcasts = [];
+  centerSentSocket = null;
+  $("centerAtis").hidden = true;
   clearTimeout(retry);
   if (ws) {
     ws.onopen = ws.onmessage = ws.onclose = null;
@@ -284,11 +292,143 @@ $("signin").onclose = () => {
     $("icao").value = $("wx").value = area;
     $("load").click();
     metar();
-    makeAtis();
   }
+  makeAtis();
 };
 
+const centerAirports = {"EGAC":{"lat":54.618099,"lon":-5.8725,"name":"George Best Belfast City Airport","runways":[["04",35.0,6001],["22",215.0,6001]],"freq":136.625},"EGAE":{"lat":55.042801,"lon":-7.16111,"name":"City of Derry Airport","runways":[["08",73.0,6460],["26",253.0,6460]],"freq":119.38},"EGBB":{"lat":52.453899,"lon":-1.74803,"name":"Birmingham Airport","runways":[["15",148.0,10013],["33",328.0,10013]],"freq":136.02},"EGCC":{"lat":53.349375,"lon":-2.279521,"name":"Manchester Airport","runways":[["05L",51.0,10000],["23R",231.0,10000],["05R",51.0,10007],["23L",231.0,10007]],"freq":128.175},"EGEC":{"lat":55.437199,"lon":-5.68639,"name":"Campbeltown Airport","runways":[["11",106.0,4633],["29",286.0,4633]],"freq":0},"EGED":{"lat":59.19060134887695,"lon":-2.7722198963165283,"name":"Eday Airport","runways":[["07",66.0,1729],["25",246.0,1729],["18",182.0,1896],["36",362.0,1896]],"freq":0},"EGFF":{"lat":51.396702,"lon":-3.34333,"name":"Cardiff International Airport","runways":[["12",117.0,7723],["30",297.0,7723]],"freq":132.48},"EGGD":{"lat":51.382326,"lon":-2.716453,"name":"Bristol Airport","runways":[["09",87.0,6598],["27",267.0,6598]],"freq":126.025},"EGGP":{"lat":53.334863,"lon":-2.849637,"name":"Liverpool John Lennon Airport","runways":[["09",86.0,7497],["27",266.0,7497]],"freq":124.33},"EGGW":{"lat":51.874699,"lon":-0.368333,"name":"London Luton Airport","runways":[["07",74.0,7093],["25",254.0,7093]],"freq":120.575},"EGHH":{"lat":50.780483,"lon":-1.839576,"name":"Bournemouth Airport","runways":[["08",75.0,7454],["26",255.0,7454]],"freq":121.95},"EGHI":{"lat":50.950298,"lon":-1.3568,"name":"Southampton Airport","runways":[["02",19.0,6191],["20",199.0,6191]],"freq":130.88},"EGHQ":{"lat":50.440601,"lon":-4.99541,"name":"Cornwall Airport Newquay","runways":[["12",122.0,9003],["30",302.0,9003]],"freq":127.4},"EGKK":{"lat":51.148744,"lon":-0.185739,"name":"London Gatwick Airport","runways":[["08L",78.0,8402],["26R",258.0,8402],["08R",78.0,10883],["26L",258.0,10883]],"freq":136.525},"EGLC":{"lat":51.505299,"lon":0.055278,"name":"London City Airport","runways":[["09",93.0,4948],["27",273.0,4948]],"freq":136.35},"EGLL":{"lat":51.470748,"lon":-0.459909,"name":"London Heathrow Airport","runways":[["09L",90.0,12799],["27R",270.0,12799],["09R",90.0,12001],["27L",270.0,12001]],"freq":113.75},"EGMC":{"lat":51.570562,"lon":0.693627,"name":"London Southend Airport","runways":[["05",54.0,6089],["23",234.0,6089]],"freq":121.8},"EGNJ":{"lat":53.576152,"lon":-0.34954,"name":"Humberside Airport","runways":[["02",22.0,7218],["20",202.0,7218],["08",82.0,3248],["26",262.0,3248]],"freq":124.13},"EGNM":{"lat":53.865898,"lon":-1.66057,"name":"Leeds Bradford Airport","runways":[["14",138.0,7381],["32",318.0,7381]],"freq":118.025},"EGNT":{"lat":55.037958,"lon":-1.689577,"name":"Newcastle International Airport","runways":[["07",65.0,7644],["25",245.0,7644]],"freq":118.375},"EGNV":{"lat":54.509201,"lon":-1.42941,"name":"Teesside International Airport","runways":[["05",48.0,7516],["23",228.0,7516]],"freq":132.375},"EGNX":{"lat":52.8311,"lon":-1.32806,"name":"East Midlands Airport","runways":[["09",88.0,9495],["27",268.0,9495]],"freq":122.675},"EGPA":{"lat":58.957903,"lon":-2.905077,"name":"Kirkwall Airport","runways":[["09",87.0,4690],["27",267.0,4690],["14",140.0,2222],["32",320.0,2222]],"freq":0},"EGPB":{"lat":59.878899,"lon":-1.29556,"name":"Sumburgh Airport","runways":[["09",84.0,4915],["27",264.0,4915],["15",144.0,4672],["33",324.0,4672]],"freq":125.85},"EGPC":{"lat":58.4589,"lon":-3.09306,"name":"Wick John O'Groats Airport","runways":[["13",127.0,6007],["31",307.0,6007]],"freq":113.6},"EGPD":{"lat":57.2019,"lon":-2.19778,"name":"Aberdeen International Airport","runways":[["16",158.0,6407],["34",338.0,6407]],"freq":121.855},"EGPE":{"lat":57.5425,"lon":-4.0475,"name":"Inverness Airport","runways":[["05",49.0,6194],["23",229.0,6194],["11",110.0,2300],["29",290.0,2300]],"freq":109.2},"EGPF":{"lat":55.871899,"lon":-4.43306,"name":"Glasgow Airport","runways":[["05",46.0,8730],["23",226.0,8730]],"freq":129.58},"EGPH":{"lat":55.950145,"lon":-3.372288,"name":"Edinburgh Airport","runways":[["06",59.0,8392],["24",239.0,8392]],"freq":131.35},"EGPI":{"lat":55.682708,"lon":-6.257525,"name":"Islay Airport","runways":[["07",73.0,2055],["25",253.0,2055],["12",121.0,5044],["30",301.0,5044]],"freq":0},"EGPK":{"lat":55.501499,"lon":-4.577182,"name":"Glasgow Prestwick Airport","runways":[["02",24.0,6253],["20",204.0,6253],["12",121.0,9800],["30",301.0,9800]],"freq":121.125},"EGPL":{"lat":57.481098,"lon":-7.36278,"name":"Benbecula Airport","runways":[["06",55.0,6027],["24",235.0,6027],["17",167.0,3963],["35",347.0,3963]],"freq":113.95},"EGPN":{"lat":56.452499,"lon":-3.02583,"name":"Dundee Airport","runways":[["09",91.0,4593],["27",271.0,4593]],"freq":119.33},"EGPO":{"lat":58.215599,"lon":-6.33111,"name":"Stornoway Airport","runways":[["06",60.0,3281],["24",240.0,3281],["18",174.3,7218],["36",354.3,7218]],"freq":115.1},"EGPR":{"lat":57.0228,"lon":-7.44306,"name":"Barra Airport","runways":[],"freq":0},"EGPU":{"lat":56.499199,"lon":-6.86917,"name":"Tiree Airport","runways":[["05",47.0,4600],["23",227.0,4600],["11",109.5,2690],["29",289.5,2690],["17",168.0,2598],["35",348.0,2598]],"freq":0},"EGSH":{"lat":52.6758,"lon":1.28278,"name":"Norwich Airport","runways":[["09",90.0,6043],["27",270.0,6043]],"freq":128.63},"EGSS":{"lat":51.884998,"lon":0.235,"name":"London Stansted Airport","runways":[["04",44.0,10003],["22",224.0,10003]],"freq":127.175},"EICK":{"lat":51.841301,"lon":-8.49111,"name":"Cork International Airport","runways":[["07",63.0,4298],["25",243.0,4298],["16",160.0,6998],["34",340.0,6998]],"freq":120.925},"EIDL":{"lat":55.0442008972168,"lon":-8.340999603271484,"name":"Donegal Airport","runways":[["02",20.0,4908],["20",200.0,4908]],"freq":129.925},"EIDW":{"lat":53.428713,"lon":-6.262121,"name":"Dublin Airport","runways":[["10L",97.0,10203],["28R",278.0,10203],["10R",95.0,8652],["28L",275.0,8652],["16",157.0,6798],["34",337.0,6798]],"freq":124.525},"EIKN":{"lat":53.910439,"lon":-8.817002,"name":"Ireland West Airport Knock","runways":[["08",79.0,7546],["26",259.0,7546]],"freq":0},"EIKY":{"lat":52.180901,"lon":-9.52378,"name":"Kerry Airport","runways":[["08",71.0,6562],["26",251.0,6562]],"freq":0},"EINN":{"lat":52.702,"lon":-8.92482,"name":"Shannon Airport","runways":[["05",52.0,10499],["23",232.0,10499]],"freq":130.95}};
+let centerBroadcasts = [], centerRunKey = 0, centerBoundary = null, centerWeather = null, centerSentSocket = null;
+const centerHistory = new Map(), centerRows = new Map();
+let centerOverrides = {};
+try { centerOverrides = JSON.parse(localStorage.getItem("centerAtisOverrides") || "{}"); } catch (e) {}
+
+function buildAtisText(area, wx, runway, level, code, suggested = false, time = new Date().toISOString().slice(11, 16)) {
+  const wind = wx.match(/\b(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?(KT|MPS)\b/);
+  const vis = wx.match(/\s(CAVOK|\d{4}|\d{1,2}SM)\b/), temp = wx.match(/\s(M?\d\d)\/(M?\d\d)?\s/);
+  const q = wx.match(/\bQ(\d{4})\b/), alt = wx.match(/\bA(\d{4})\b/);
+  const clouds = [...wx.matchAll(/\b(FEW|SCT|BKN|OVC)(\d{3})/g)]
+    .map(c => `${{FEW: "few", SCT: "scattered", BKN: "broken", OVC: "overcast"}[c[1]]} ${c[2] * 100} ft`);
+  return [`${area} information ${code}, time ${time}Z`,
+    runway && `${suggested ? "wind-favoured runway" : "runway in use"} ${runway}`,
+    level && `transition altitude ${level} ft`,
+    wind && `wind ${wind[1] === "VRB" ? "variable" : wind[1] + " degrees"} ${+wind[2]}${wind[3] ? " gusting " + +wind[3] : ""} ${wind[4] === "KT" ? "knots" : "metres per second"}`,
+    vis && (vis[1] === "CAVOK" ? "CAVOK" : `visibility ${vis[1] === "9999" ? "10 km or more" : vis[1].endsWith("SM") ? vis[1] : +vis[1] + " metres"}`),
+    clouds.length && `cloud ${clouds.join(", ")}`,
+    temp && `temperature ${temp[1].replace("M", "minus ")}` + (temp[2] ? `, dew point ${temp[2].replace("M", "minus ")}` : ""),
+    q ? `QNH ${+q[1]}` : alt && `altimeter ${(alt[1] / 100).toFixed(2)}`,
+    `advise on first contact you have information ${code}`].filter(Boolean).join(". ") + ".";
+}
+
+function insideRing(lon, lat, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i], [xj, yj] = ring[j];
+    if ((yi > lat) !== (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function insideSector(lon, lat, geometry) {
+  const polygons = geometry.type === "Polygon" ? [geometry.coordinates] :
+    geometry.type === "MultiPolygon" ? geometry.coordinates : [];
+  return polygons.some(rings => insideRing(lon, lat, rings[0]) && !rings.slice(1).some(r => insideRing(lon, lat, r)));
+}
+function suggestedRunway(wx, runways) {
+  const wind = wx.match(/\b(\d{3}|VRB)(\d{2,3})(?:G\d{2,3})?(?:KT|MPS)\b/);
+  if (!wind || wind[1] === "VRB" || +wind[2] === 0 || !runways.length) return "";
+  const direction = +wind[1] % 360;
+  const score = r => Math.abs(((r[1] - direction + 540) % 360) - 180);
+  return [...runways].sort((a, b) => score(a) - score(b) || b[2] - a[2])[0][0];
+}
+async function centerSectorAirports() {
+  const parts = $("call").value.trim().toUpperCase().split("_"), area = parts[0];
+  const region = {LON: "EGTT", SCO: "EGPX", SHA: "EISN"}[area] || area;
+  const id = [region, ...parts.slice(1, -1)].join("-");
+  centerBoundary ||= get("https://raw.githubusercontent.com/vatsimnetwork/vatspy-data-project/master/Boundaries.geojson")
+    .then(JSON.parse).catch(e => { centerBoundary = null; throw e; });
+  const data = await centerBoundary;
+  const shapes = data.features.filter(f => f.properties.id === id).map(f => f.geometry).filter(Boolean);
+  if (!shapes.length) throw new Error("No boundary for " + id);
+  return Object.entries(centerAirports).filter(([, a]) => shapes.some(g => insideSector(a.lon, a.lat, g)));
+}
+function centerRow(code, airport) {
+  if (centerRows.has(code)) return centerRows.get(code);
+  const row = document.createElement("section");
+  const title = document.createElement("b"); title.textContent = code + " · " + airport.name; row.append(title);
+  const inputs = document.createElement("div"); row.append(inputs);
+  const runway = document.createElement("input"); runway.placeholder = "Confirmed runway";
+  const frequency = document.createElement("input"); frequency.placeholder = "ATIS MHz"; frequency.type = "number";
+  frequency.step = "0.001"; frequency.min = "118"; frequency.max = "137";
+  runway.value = (centerOverrides[code] || {}).runway || "";
+  frequency.value = (centerOverrides[code] || {}).freq || airport.freq || "";
+  inputs.append(runway, frequency);
+  const preview = document.createElement("pre"); row.append(preview);
+  const save = () => {
+    const r = runway.value.trim().toUpperCase(), f = Number(frequency.value);
+    if (r && !/^\d{2}[LRC]?(?:[ /,]+\d{2}[LRC]?)*$/.test(r)) return log("Enter runway numbers such as 23R or 23R/23L.");
+    if (f && (f < 118 || f > 137)) return log("Enter a valid ATIS frequency.");
+    centerOverrides[code] = {runway: r, freq: f || 0};
+    localStorage.setItem("centerAtisOverrides", JSON.stringify(centerOverrides));
+    makeCenterAtis();
+  };
+  runway.onchange = frequency.onchange = save;
+  $("centerAtisRows").append(row);
+  const entry = {row, preview}; centerRows.set(code, entry); return entry;
+}
+async function makeCenterAtis() {
+  if (!wanted || $("fac").value !== "Center") return;
+  const run = ++centerRunKey, call = $("call").value.trim();
+  try {
+    const airports = await centerSectorAirports();
+    const codes = airports.map(([code]) => code).sort(), key = codes.join(",");
+    let reports;
+    if (centerWeather && centerWeather.key === key && Date.now() - centerWeather.time < 300000) reports = centerWeather.reports;
+    else {
+      const token = encodeURIComponent(new URLSearchParams(location.search).get("key") || "");
+      const chunks = [];
+      for (let i = 0; i < codes.length; i += 30) chunks.push(codes.slice(i, i + 30));
+      const raw = await Promise.all(chunks.map(c => get(`/metar?ids=${c.join(",")}&key=${token}`)));
+      reports = {};
+      for (const line of raw.join("\n").split(/\r?\n/)) {
+        const match = line.match(/\b(E[GI][A-Z]{2})\s+\d{6}Z\b/);
+        if (match) reports[match[1]] = line.trim();
+      }
+      centerWeather = {key, reports, time: Date.now()};
+    }
+    if (run !== centerRunKey || !wanted || call !== $("call").value.trim()) return;
+    const batch = [];
+    for (const [code, airport] of airports) {
+      const row = centerRow(code, airport), wx = reports[code], override = centerOverrides[code] || {};
+      if (!wx) { row.preview.textContent = "METAR unavailable"; continue; }
+      const suggested = suggestedRunway(wx, airport.runways), runway = override.runway || suggested;
+      const signature = wx + "|" + runway + "|" + !!override.runway;
+      let history = centerHistory.get(code);
+      if (!history || history.signature !== signature) {
+        const letter = history ? (history.letter + 1) % 26 : 0;
+        history = {signature, letter, time: new Date().toISOString().slice(11, 16)};
+        centerHistory.set(code, history);
+      }
+      const text = buildAtisText(code, wx, runway, "", String.fromCharCode(65 + history.letter), !override.runway, history.time);
+      row.preview.textContent = text;
+      batch.push({icao: code, name: airport.name, lat: airport.lat, lon: airport.lon,
+        freq: override.freq ?? airport.freq, text});
+    }
+    for (const [code, row] of centerRows) if (!codes.includes(code)) { row.row.remove(); centerRows.delete(code); }
+    centerBroadcasts = batch;
+    $("centerAtis").hidden = false;
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({type: "atis_batch", airports: batch}));
+      centerSentSocket = ws;
+    }
+  } catch (e) {
+    if (run !== centerRunKey) return;
+    centerBroadcasts = [];
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({type: "atis_batch", airports: []}));
+    log("Center ATIS unavailable: " + e.message);
+  }
+}
+
 async function makeAtis() {
+  if ($("fac").value === "Center") return makeCenterAtis();
   if (!/^[A-Z]{4}$/.test(me.area || "")) return;
   const key = encodeURIComponent(new URLSearchParams(location.search).get("key") || "");
   try {
@@ -370,6 +510,10 @@ function connect() {
     show([]);
     if (!wanted || !joined) {
       wanted = false;
+      centerRunKey++;
+      centerBroadcasts = [];
+      centerSentSocket = null;
+      $("centerAtis").hidden = true;
       setConnectionButton("Connect");
       return;
     }
@@ -633,7 +777,12 @@ connect = () => {
 };
 setInterval(() => {
   const f = parseFloat($("atisfreq").value);
-  if (atis) send({type: "atis", freq: f || 0, text: atis});
+  if ($("fac").value === "Center") {
+    if (ws && ws.readyState === 1 && centerSentSocket !== ws && centerBroadcasts.length) {
+      send({type: "atis_batch", airports: centerBroadcasts});
+      centerSentSocket = ws;
+    }
+  } else if (atis) send({type: "atis", freq: f || 0, text: atis});
 }, 5000);
 </script>
 <script>
@@ -849,5 +998,14 @@ dialog { font-family: var(--watn-font); }
 #atis { padding: 8px 12px; }
 #go.disconnect { color: #fff; background: #a52828; border-color: #c64141; }
 #go.disconnect:hover { background: #bf3030; }
+#centerAtis { background: var(--watn-surface); border: 1px solid var(--watn-border); padding: 8px 12px;
+  max-height: 30vh; overflow: auto; }
+#centerAtis summary { cursor: pointer; font-weight: 600; }
+#centerAtis p { color: var(--watn-muted); }
+#centerAtisRows { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 8px; }
+#centerAtisRows section { background: var(--watn-raised); border: 1px solid var(--watn-border);
+  border-radius: 6px; padding: 8px; }
+#centerAtisRows input { max-width: 125px; margin: 5px 4px 2px 0; box-sizing: border-box; }
+#centerAtisRows pre { white-space: pre-wrap; font: 12px/1.4 var(--watn-font); margin: 4px 0; }
 
 </style>
