@@ -1,6 +1,6 @@
 """WATN Pilot Client for Microsoft Flight Simulator (Windows)."""
 import json, os, re, queue, subprocess, sys, threading, time, uuid, webbrowser, datetime
-import array, io, wave
+import array, io, wave, math, ctypes
 import urllib.error, urllib.parse, urllib.request
 import tkinter as tk
 from ctypes.wintypes import DWORD
@@ -18,6 +18,48 @@ MUTED, GREEN, RED, BTN = "#8ba0b4", "#4ade80", "#dc2626", "#243445"
 UI, MONO = ("Segoe UI", 10), ("Consolas", 10)
 SERVER_URL = "wss://watn.onrender.com/?key=WATNRADAR1"
 WEBSITE_URL = "https://watnatc.netlify.app"
+
+def valid_position(data):
+    try:
+        lat, lon = float(data["lat"]), float(data["lon"])
+        return math.isfinite(lat) and math.isfinite(lon) and abs(lat) <= 90 and abs(lon) <= 180
+    except (KeyError, TypeError, ValueError):
+        return False
+
+def close_simconnect(sm):
+    """Stop dispatch and release the connection before trying again."""
+    if sm is None:
+        return
+    sm.quit = 1
+    worker = getattr(sm, "timerThread", None)
+    if worker:
+        worker.join(timeout=2)
+    try:
+        sm.dll.Close(sm.hSimConnect)
+    except OSError:
+        pass
+
+def open_simconnect(stop, timeout=8):
+    """Open with a bounded wait, including when MSFS is still starting."""
+    sm = SimConnect(auto_connect=False)
+    opened = False
+    try:
+        result = sm.dll.Open(ctypes.byref(sm.hSimConnect), b"WATN Pilot", None, 0, None, 0)
+        if not sm.IsHR(result, 0):
+            raise ConnectionError("Flight Simulator is not available yet")
+        opened = True
+        sm.timerThread = threading.Thread(target=sm._run, daemon=True)
+        sm.timerThread.start()
+        deadline = time.monotonic() + timeout
+        while not sm.ok and not sm.quit and not stop.is_set() and time.monotonic() < deadline:
+            stop.wait(0.05)
+        if not sm.ok or sm.quit or stop.is_set():
+            raise ConnectionError("Flight Simulator did not finish opening")
+        return sm
+    except Exception:
+        if opened:
+            close_simconnect(sm)
+        raise
 
 
 class VolumeKnob(tk.Canvas):
@@ -83,6 +125,7 @@ class App:
         self.wanted = self.joined = False  # stay connected until Disconnect is pressed
         self.retry, self.delay, self.session = None, 2, uuid.uuid4().hex
         self.tunes = queue.Queue()
+        self.sim_stop = threading.Event()
         self.mode_c = False
         self.ident_until = 0
         self.traffic = self.voice = None
@@ -399,39 +442,58 @@ class App:
             self.traffic.start()
 
     def sim_loop(self):
-        """Read aircraft data from MSFS, retrying until the sim is running."""
+        """Reconnect automatically when MSFS starts, stops or loads a flight."""
         if not SimConnect:
             self.q.put(("log", "SIM PROBLEM: the SimConnect add-on is not installed for this Python."))
+            return
         shown = None
-        while SimConnect:
+        names = {"alt": "PLANE_ALTITUDE", "gs": "GROUND_VELOCITY",
+                 "hdg": "PLANE_HEADING_DEGREES_TRUE", "pitch": "PLANE_PITCH_DEGREES",
+                 "bank": "PLANE_BANK_DEGREES", "ground": "SIM_ON_GROUND",
+                 "com1": "COM_ACTIVE_FREQUENCY:1", "sqk": "TRANSPONDER_CODE:1",
+                 "com2": "COM_ACTIVE_FREQUENCY:2"}
+        while not self.sim_stop.is_set():
+            sm = None
             try:
-                sm = SimConnect()
+                sm = open_simconnect(self.sim_stop)
                 aq = AircraftRequests(sm, _time=100)
-                names = {"lat": "PLANE_LATITUDE", "lon": "PLANE_LONGITUDE", "alt": "PLANE_ALTITUDE",
-                         "gs": "GROUND_VELOCITY", "hdg": "PLANE_HEADING_DEGREES_TRUE",
-                         "pitch": "PLANE_PITCH_DEGREES", "bank": "PLANE_BANK_DEGREES", "ground": "SIM_ON_GROUND",
-                         "com1": "COM_ACTIVE_FREQUENCY:1", "sqk": "TRANSPONDER_CODE:1", "com2": "COM_ACTIVE_FREQUENCY:2"}
-                events = {n: sm.map_to_sim_event(f"COM{'' if n == 1 else n}_RADIO_SET_HZ".encode())
-                          for n in (1, 2)}
-                while True:
-                    while not self.tunes.empty():
-                        radio, freq = self.tunes.get()
-                        sm.send_event(events[radio], DWORD(round(freq * 1_000_000)))
-                    data = {k: aq.get(v) for k, v in names.items()}
-                    found = {k: v for k, v in data.items() if v is not None}
-                    if "lat" not in found and shown != "empty":
-                        shown = "empty"
-                        self.q.put(("log", "SIM PROBLEM: the sim is linked but sends no position. Load into a flight."))
-                    if "lat" in found:
-                        self.q.put(("sim", found))
-                    time.sleep(0.2)
+                events = {}
+                last_position = time.monotonic()
+                while not self.sim_stop.is_set() and not sm.quit:
+                    position = {"lat": aq.get("PLANE_LATITUDE"), "lon": aq.get("PLANE_LONGITUDE")}
+                    if valid_position(position):
+                        last_position = time.monotonic()
+                        shown = None
+                        while not self.tunes.empty():
+                            radio, freq = self.tunes.get()
+                            if radio not in events:
+                                events[radio] = sm.map_to_sim_event(
+                                    f"COM{'' if radio == 1 else radio}_RADIO_SET_HZ".encode())
+                            if events[radio] is not None:
+                                sm.send_event(events[radio], DWORD(round(freq * 1_000_000)))
+                        data = {k: aq.get(v) for k, v in names.items()}
+                        found = {k: v for k, v in data.items()
+                                 if v is not None and (not isinstance(v, (int, float)) or math.isfinite(v))}
+                        self.q.put(("sim", dict(found, **position)))
+                    else:
+                        self.q.put(("nosim", None))
+                        if shown != "waiting":
+                            shown = "waiting"
+                            self.q.put(("log", "Waiting for a flight. SimConnect will retry automatically."))
+                        if time.monotonic() - last_position > 15:
+                            break  # Reopen if the sim started in menus and never supplied a position.
+                    self.sim_stop.wait(0.2)
             except Exception as e:
-                reason = f"{type(e).__name__}: {e}"
-                if reason != shown:
+                reason = "Waiting for Flight Simulator. Automatic connection retries are active."
+                if not isinstance(e, (ConnectionError, OSError)):
+                    reason = f"SimConnect retrying: {type(e).__name__}: {e}"
+                if reason != shown and not self.sim_stop.is_set():
                     shown = reason
-                    self.q.put(("log", f"SIM PROBLEM: {reason}"))
+                    self.q.put(("log", reason))
+            finally:
+                close_simconnect(sm)
                 self.q.put(("nosim", None))
-                time.sleep(5)
+            self.sim_stop.wait(3)
 
     def net_loop(self):
         try:
@@ -521,14 +583,15 @@ class App:
             widget.config(text=f"{freq:.3f}")
         self.l_net.config(text="\u25cf Server connected" if self.ws else "\u25cf Server offline",
                           fg=GREEN if self.ws else MUTED)
-        self.l_sim.config(text="\u25cf Simulator linked" if self.sim_ok else "\u25cf Waiting for simulator",
+        self.l_sim.config(text="\u25cf Simulator position live" if self.sim_ok else "\u25cf Waiting for simulator position",
                           fg=GREEN if self.sim_ok else YELLOW)
         key = self.vm.describe(self.ptt()) if self.voice else None
         self.l_hint.config(text=(f"Hold {key} to talk. " if key else "Voice is off. ") +
                                 "Type below and press Enter to text.")
         if time.time() - getattr(self, "last_pos", 0) >= 0.25:
             self.last_pos = time.time()
-            pos = {k: self.sim[k] for k in ("lat", "lon", "alt", "gs", "hdg", "pitch", "bank", "ground", "sqk") if k in self.sim}
+            pos = ({k: self.sim[k] for k in ("lat", "lon", "alt", "gs", "hdg", "pitch", "bank", "ground", "sqk") if k in self.sim}
+                   if self.sim_ok and valid_position(self.sim) else {})
             self.send({"type": "position", "freqs": [com1, com2], "pos": pos,
                        "modec": self.mode_c, "ident": time.time() < self.ident_until})
 
@@ -779,6 +842,7 @@ class App:
         tk.Button(win, text="Save", command=ok).grid(row=row, column=1, sticky="e", padx=8, pady=8)
 
     def close(self):
+        self.sim_stop.set()
         self.stop_atis_audio()
         if self.volume_save is not None:
             self.root.after_cancel(self.volume_save)
