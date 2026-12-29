@@ -403,7 +403,6 @@ connectRadar();
 // Show who is controlling: a label at each staffed airport and a shaded sector
 const atcLayer = L.layerGroup().addTo(map), cache = {};
 const atcBadgeViews = new Map();
-const centerAtisLayer = L.layerGroup().addTo(map);
 const approachCircles = new Set();
 let overlapFrame = null;
 
@@ -463,17 +462,20 @@ async function sectorShape(c) {
   return JSON.parse(await fetchOnce(RAW + `vatsimnetwork/simaware-tracon-project/main/Boundaries/${area}/${area}.json`));
 }
 
-let radarHoverCard = null, radarHoverTimer = null, radarHoverOwner = null;
+let radarHoverCard = null, radarHoverTimer = null, radarHoverOwner = null, controllerCardPinned = false;
 function hideRadarHover() {
   clearTimeout(radarHoverTimer);
   if (radarHoverCard) radarHoverCard.style.display = "none";
   radarHoverOwner = null;
+  controllerCardPinned = false;
 }
 function scheduleRadarHoverClose() {
+  if (controllerCardPinned) return;
   clearTimeout(radarHoverTimer);
   radarHoverTimer = setTimeout(hideRadarHover, 350);
 }
 function showRadarHover(content, event, owner) {
+  if (controllerCardPinned) return;
   clearTimeout(radarHoverTimer);
   if (!radarHoverCard) {
     radarHoverCard = document.createElement("div");
@@ -493,7 +495,27 @@ function showRadarHover(content, event, owner) {
     radarHoverCard.style.top = top + "px";
   }
 }
-map.on("movestart", hideRadarHover);
+function showPinnedCard(content, event, owner) {
+  hideRadarHover();
+  const original = event && (event.originalEvent || event);
+  let point = original;
+  if (!point || !Number.isFinite(point.clientX) || point.detail === 0) {
+    const rect = owner && owner.getBoundingClientRect ? owner.getBoundingClientRect() : null;
+    point = rect ? {clientX: rect.left + rect.width / 2, clientY: rect.bottom} : null;
+  }
+  showRadarHover(content, point, owner);
+  controllerCardPinned = true;
+}
+function showControllerOnClick(controller, code, event, owner) {
+  showPinnedCard(controllerCard(controller, code), event, owner);
+}
+document.addEventListener("click", e => {
+  if (controllerCardPinned && (!radarHoverCard || !radarHoverCard.contains(e.target))) hideRadarHover();
+}, true);
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && controllerCardPinned) hideRadarHover();
+});
+map.on("movestart", () => { if (!controllerCardPinned) hideRadarHover(); });
 
 function controllerCard(c, code) {
   const box = document.createElement("div");
@@ -549,7 +571,7 @@ function details(title, list) {
 function atisPreview(a, inline = false) {
   const box = document.createElement("div");
   box.className = "atis-preview";
-  const airport = (a.airport_name || (ukAirports[a.icao] && ukAirports[a.icao][2]) || a.icao).replace(/ Airport$/i, "");
+  const airport = ukAirports[a.icao] ? ukAirports[a.icao][2].replace(/ Airport$/i, "") : a.icao;
   const heading = add(box, "div", "");
   heading.className = "controller-heading";
   add(heading, "span", airport + " ATIS");
@@ -576,7 +598,8 @@ function atisPreview(a, inline = false) {
 function updateAtisBadge(view, atis) {
   view.atis = atis || null;
   if (!atis) {
-    if (view.hoveringAtis && radarHoverOwner === view.marker) hideRadarHover();
+    if (radarHoverOwner === view.marker && (view.hoveringAtis ||
+        radarHoverCard?.querySelector(".atis-preview"))) hideRadarHover();
     if (view.badge) view.badge.remove();
     view.badge = null;
     view.hoveringAtis = false;
@@ -586,6 +609,15 @@ function updateAtisBadge(view, atis) {
   const badge = add(view.roles, "span", "A");
   badge.className = "atcpill atis";
   badge.setAttribute("aria-label", "Airport ATIS");
+  badge.setAttribute("role", "button");
+  badge.tabIndex = 0;
+  badge.addEventListener("click", e => {
+    e.stopPropagation();
+    if (view.atis) showPinnedCard(atisPreview(view.atis), e, badge);
+  });
+  badge.addEventListener("keydown", e => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); badge.click(); }
+  });
   badge.addEventListener("mouseover", e => {
     view.hoveringAtis = true;
     showRadarHover(atisPreview(view.atis), e, view.marker);
@@ -600,25 +632,9 @@ function updateAtisBadge(view, atis) {
 function refreshAtisBadges(list) {
   for (const [code, view] of atcBadgeViews) {
     updateAtisBadge(view, list.find(a => a.icao === code && a.text));
+    if (controllerCardPinned && radarHoverOwner === view.marker && view.atis &&
+        radarHoverCard?.querySelector(".atis-preview")) radarHoverCard.replaceChildren(atisPreview(view.atis));
     if (view.hoveringAtis && view.atis && radarHoverOwner === view.marker) showRadarHover(atisPreview(view.atis), null, view.marker);
-  }
-  refreshCenterAtisMarkers(list);
-}
-
-function refreshCenterAtisMarkers(list) {
-  centerAtisLayer.clearLayers();
-  const local = new Set(roster.map(c => c.callsign.split("_")[0]));
-  for (const a of list) {
-    if (local.has(a.icao) || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
-    const badge = document.createElement("span");
-    badge.className = "atcpill atis";
-    badge.textContent = "A";
-    badge.setAttribute("aria-label", a.icao + " airport ATIS");
-    const marker = L.marker([a.lat, a.lon], {icon: L.divIcon({html: badge, iconSize: [21, 21],
-      iconAnchor: [10, -10]}), zIndexOffset: 800}).addTo(centerAtisLayer);
-    marker.on("mouseover", e => showRadarHover(atisPreview(a), e, marker));
-    marker.on("mouseout", scheduleRadarHoverClose);
-    marker.on("click", () => openAirport(a.icao));
   }
 }
 
@@ -633,9 +649,13 @@ function facilityBadge(c) {
   return {letter, style, title: c.facility || suffix};
 }
 
-function atcHover(layer, title, controllers, offset = [0, -8]) {
-  layer.on("mouseover", e => showRadarHover(controllerCard(controllers[0], controllers[0].callsign.split("_")[0]), e, layer));
-  layer.on("mouseout", scheduleRadarHoverClose);
+function atcClick(layer, controllers, airportCode = null) {
+  layer.on("click", e => {
+    const controller = controllers[0];
+    const code = airportCode || controller.callsign.split("_")[0];
+    if (airportCode) openAirport(airportCode);
+    showControllerOnClick(controller, code, e, layer);
+  });
   return layer;
 }
 
@@ -646,25 +666,23 @@ async function drawApproach(code, controllers, key) {
     const circle = L.circle(spot, {radius: 55560, color: "#ff5c40", weight: 2, fill: false}).addTo(atcLayer);
     approachCircles.add(circle);
     scheduleAirportOverlapCheck();
-    atcHover(circle, "Approach · " + code, controllers, [0, 0]);
-    circle.on("click", () => openAirport(code));
+    atcClick(circle, controllers, code);
     const label = document.createElement("span");
     label.textContent = controllers.map(c => c.callsign).join(" / ");
     const marker = L.marker([circle.getBounds().getNorth(), spot[1]], {
       icon: L.divIcon({className: "approach-name", html: label, iconSize: [0, 0]}), zIndexOffset: 900
     }).addTo(atcLayer);
-    atcHover(marker, "Approach · " + code, controllers);
-    marker.on("click", () => openAirport(code));
+    atcClick(marker, controllers, code);
   } catch (e) {}
 }
 
 async function drawAtc() {
   const key = rosterKey;
+  hideRadarHover();
   atcLayer.clearLayers();
   approachCircles.clear();
   scheduleAirportOverlapCheck();
   atcBadgeViews.clear();
-  refreshCenterAtisMarkers(JSON.parse(atisSeen));
   const airports = {}, approaches = {};
   for (const c of roster) {
     const area = c.callsign.split("_")[0];
@@ -675,8 +693,7 @@ async function drawAtc() {
       sectorShape(c).then(data => {
         if (key !== rosterKey) return;
         const layer = L.geoJSON(data, {style: {color: "#4ade80", weight: 2, fillOpacity: 0.12}}).addTo(atcLayer);
-        atcHover(layer, c.callsign, [c], [0, 0]);
-        layer.bindPopup(() => details(c.callsign, [c]));
+        atcClick(layer, [c]);
       }).catch(() => {});
     }
     if (ukAirports[area] || (/^E[GI][A-Z]{2}$/.test(area) && c.facility !== "Center")) (airports[area] ||= []).push(c);
@@ -694,7 +711,6 @@ async function drawAtc() {
       roles.className = "atcroles";
       markers.append(roles);
       const seen = new Set();
-      let hovered = null;
       for (const c of list) {
         const badge = facilityBadge(c);
         if (badge.style === "approach" && badge.letter === "A") continue;
@@ -703,20 +719,25 @@ async function drawAtc() {
         const pill = add(roles, "span", badge.letter);
         pill.className = `atcpill ${badge.style}`;
         pill.setAttribute("aria-label", c.callsign + " " + badge.title);
-        pill.addEventListener("mouseover", e => {
-          hovered = c;
-          showRadarHover(controllerCard(c, code), e, marker);
+        pill.setAttribute("role", "button");
+        pill.tabIndex = 0;
+        pill.addEventListener("click", e => {
+          e.stopPropagation();
+          openAirport(code);
+          showControllerOnClick(c, code, e, pill);
         });
-        pill.addEventListener("mouseout", () => { hovered = null; scheduleRadarHoverClose(); });
+        pill.addEventListener("keydown", e => {
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pill.click(); }
+        });
       }
       const marker = L.marker(spot, {icon: L.divIcon({html: markers, iconSize: [0, 0]}), zIndexOffset: 1000}).addTo(atcLayer);
       const view = {roles, marker, badge: null, atis: null, hoveringAtis: false};
       atcBadgeViews.set(code, view);
       updateAtisBadge(view, JSON.parse(atisSeen).find(a => a.icao === code && a.text));
-      marker.on("mouseover", e => showRadarHover(view.hoveringAtis && view.atis ? atisPreview(view.atis) :
-        controllerCard(hovered || list[0], code), e, marker));
-      marker.on("mouseout", scheduleRadarHoverClose);
-      marker.on("click", () => openAirport(code));
+      marker.on("click", e => {
+        openAirport(code);
+        showControllerOnClick(list[0], code, e, marker);
+      });
     } catch (e) {}
   }
 }
@@ -732,7 +753,7 @@ showAtc = list => {
 const showPlanes = show;
 show = list => {
   showPlanes(list);
-  if (!ws || ws.readyState !== 1) { roster = []; rosterKey = ""; atcLayer.clearLayers(); centerAtisLayer.clearLayers(); approachCircles.clear(); atcBadgeViews.clear(); syncAirportLabels([]); }
+  if (!ws || ws.readyState !== 1) { roster = []; rosterKey = ""; atcLayer.clearLayers(); approachCircles.clear(); atcBadgeViews.clear(); syncAirportLabels([]); }
 };
 </script>
 
