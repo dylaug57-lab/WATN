@@ -27,7 +27,7 @@ dialog::backdrop{background:#000a}
 #atis{padding:4px 8px;background:#10181a;color:#fff;white-space:pre-wrap}
 </style>
 <header>
-<input id="server" value="ws://localhost:8765" size="20">
+<input id="server" type="hidden" value="wss://watn.onrender.com/?key=WATNRADAR1">
 <input id="call" placeholder="EGCC_TWR" size="10">
 <input id="freq" placeholder="118.625" size="8">
 <select id="fac"><option>Delivery</option><option>Tower</option><option>Ground</option><option>Approach/Departure</option><option>Center</option></select>
@@ -35,6 +35,7 @@ dialog::backdrop{background:#000a}
 <input id="icao" placeholder="Airport, e.g. EGCC" size="16">
 <button id="load">Load airport</button>
 <button id="ptt">Hold to talk (Right Ctrl)</button>
+<span id="trafficStatus" role="status">Waiting for traffic</span>
 </header>
 <header><label><input type="checkbox" id="nav"> Radar data (waypoints and airports)</label>
 <input id="fixes" type="file" title="Optional: newer earth_fix.dat file">
@@ -45,10 +46,10 @@ dialog::backdrop{background:#000a}
   <div id="centerAtisRows"></div>
 </details>
 <dialog id="signin"><form method="dialog">
-<b>Controller sign in</b><p>At the moment you can only control airports in the UK and Ireland.</p>
+<b>Controller sign in</b><p>UK and Ireland airports are available. KJFK requires C1.</p>
 <label>Full name<input id="s_name" required></label>
 <label>WATN ID (WID)<input id="s_wid" required></label>
-<label>Position<input id="s_pos" placeholder="EGLC_GND" required pattern="([Ee][GgIi][A-Za-z]{2}|[Ll][Oo][Nn]|[Ss][Cc][Oo]|[Ss][Hh][Aa])_[A-Za-z0-9_]{2,7}" title="A UK or Irish position, such as EGLC_GND"></label>
+<label>Position<input id="s_pos" placeholder="EGLC_GND" required pattern="([Ee][GgIi][A-Za-z]{2}|[Kk][Jj][Ff][Kk]|[Ll][Oo][Nn]|[Ss][Cc][Oo]|[Ss][Hh][Aa])_[A-Za-z0-9_]{2,7}" title="A UK, Irish or KJFK position, such as KJFK_TWR"></label>
 <label>Frequency<input id="s_freq" placeholder="121.705" required pattern="1[1-3][0-9]\.[0-9]{1,3}"></label>
 <label>SimBrief ID for ATIS runway (optional)<input id="s_sb"></label>
 <label>Runway in use (optional, overrides SimBrief)<input id="s_rwy" placeholder="23R"></label>
@@ -97,7 +98,8 @@ function textEl(t) { const s = document.createElement("span"); s.textContent = t
 
 $("load").onclick = async () => {
   const code = $("icao").value.trim().toUpperCase();
-  if (!/^E[GI][A-Z]{2}$/.test(code)) return log("UK and Ireland only for now: codes start EG or EI.");
+  if (!/^E[GI][A-Z]{2}$/.test(code) && code !== "KJFK") return log("Enter a UK, Irish or KJFK airport code.");
+  setScopeRegion(code);
   log("Loading " + code + "...");
   const q = `[out:json][timeout:25];nwr["aeroway"="aerodrome"]["icao"="${code}"]->.a;` +
     `way(around.a:3000)["aeroway"~"^(runway|taxiway|apron)$"];out geom;`;
@@ -147,9 +149,17 @@ function card() {
 $("close").onclick = () => { selected = null; card(); };
 function show(list) {
   latest = list;
+  const positioned = list.filter(a => {
+    const p = a.pos || {};
+    return p.lat != null && p.lon != null && Number.isFinite(p.lat) && Number.isFinite(p.lon)
+      && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180;
+  });
+  const outside = positioned.filter(a => !inScopeArea(a.pos.lat, a.pos.lon)).length;
+  $("trafficStatus").textContent = `Pilots: ${list.length} · ${list.length - positioned.length} awaiting position · ${outside} outside scope area`;
+  $("trafficStatus").title = "Aircraft need a simulator position. The scope displays traffic in the selected region.";
   card();
   traffic.clearLayers();
-  for (const a of list) {
+  for (const a of positioned.filter(a => inScopeArea(a.pos.lat, a.pos.lon))) {
     const p = a.pos || {}, plan = a.plan || {};
     if (p.lat == null || p.lon == null) continue;
     const mine = a.freqs[0] === freq;
@@ -163,11 +173,33 @@ function show(list) {
   }
 }
 
-if (location.protocol === "https:")
-  $("server").value = "wss://" + location.host + "/" + location.search;
-// Show only the UK and Ireland: limit panning and cover everything else
+// Local and hosted copies use the same WATN relay as the radar and pilot.
+$("server").value = "wss://watn.onrender.com/?key=WATNRADAR1";
+// Switch the scope between the UK and Ireland and the JFK area.
 const ISLES = [[49.8,-6.8],[49.9,-2],[50.6,1],[51.1,1.5],[52,2.2],[53.2,1.9],[55,-0.5],[57.8,-1.2],
   [61,-0.3],[61,-2.5],[58.8,-8],[55.5,-11],[51.2,-11]];
+const JFK_AREA = [[39.6,-75.5],[41.7,-75.5],[41.7,-72.1],[39.6,-72.1]];
+const WORLD = [[-85,-180],[85,-180],[85,180],[-85,180]];
+let scopeRegion = "isles", scopeMask;
+function inScopeArea(lat, lon) {
+  const boundary = scopeRegion === "jfk" ? JFK_AREA : ISLES;
+  let inside = false;
+  boundary.forEach(([a, b], i) => {
+    const [c, d] = boundary[(i + 1) % boundary.length];
+    if ((a > lat) !== (c > lat) && lon < b + (lat - a) / (c - a) * (d - b)) inside = !inside;
+  });
+  return inside;
+}
+function setScopeRegion(code) {
+  const next = code === "KJFK" ? "jfk" : "isles";
+  if (next === scopeRegion) return;
+  scopeRegion = next;
+  scopeMask.setLatLngs([WORLD, next === "jfk" ? JFK_AREA : ISLES]);
+  map.setMaxBounds(next === "jfk" ? [[39.3,-75.8],[42,-71.8]] : [[48.5,-13],[62,4]]);
+  map.setView(next === "jfk" ? [40.6413,-73.7781] : [53.35,-2.27], next === "jfk" ? 9 : 7);
+  airport.clearLayers();
+  if (typeof draw === "function") draw();
+}
 function inIsles(lat, lon) {
   let inside = false;
   ISLES.forEach(([a, b], i) => {
@@ -178,7 +210,7 @@ function inIsles(lat, lon) {
 }
 map.createPane("mask").style.zIndex = 250;
 map.getPane("mask").style.pointerEvents = "none";
-L.polygon([[[-85,-180],[85,-180],[85,180],[-85,180]], ISLES],
+scopeMask = L.polygon([WORLD, ISLES],
   {pane: "mask", stroke: false, fillColor: "#050b0c", fillOpacity: 1, interactive: false}).addTo(map);
 map.setMaxBounds([[48.5,-13], [62, 4]]);
 map.options.maxBoundsViscosity = 1;
@@ -194,6 +226,11 @@ function csv(text) {
   return rows.map(r => Object.fromEntries(head.map((h, i) => [h, r[i]])));
 }
 async function get(url) {
+  if (url.startsWith("/metar?") || url.startsWith("/simbrief?")) {
+    const relay = new URL(url, "https://watn.onrender.com");
+    relay.searchParams.set("key", "WATNRADAR1");
+    url = relay.href;
+  }
   const r = await fetch(url);
   if (!r.ok) throw new Error(r.status);
   return r.text();
@@ -224,7 +261,7 @@ function draw() {
   const zoom = map.getZoom(), area = map.getBounds();
   let count = 0;
   for (const [lat, lon, name, from, color] of points) {
-    if (zoom < from || !area.contains([lat, lon]) || !inIsles(lat, lon)) continue;
+    if (zoom < from || !area.contains([lat, lon]) || !inScopeArea(lat, lon)) continue;
     L.circleMarker([lat, lon], {radius: 2, color, renderer: dots, interactive: false})
       .bindTooltip(textEl(name), {permanent: true, direction: "bottom", className: "wp"}).addTo(navLayer);
     if (++count >= maxPoints) break;

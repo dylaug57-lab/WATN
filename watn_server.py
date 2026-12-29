@@ -165,7 +165,9 @@ async def web(connection, request):
         if (KEY and query.get("key") != [KEY]) or not re.fullmatch(r"[\w.-]{1,30}", user):
             return connection.respond(403, "Not allowed\n")
         try:
-            return connection.respond(200, await asyncio.to_thread(fetch_simbrief, user))
+            response = connection.respond(200, await asyncio.to_thread(fetch_simbrief, user))
+            response.headers["Access-Control-Allow-Origin"] = "*"
+            return response
         except Exception:
             return connection.respond(502, "SimBrief unavailable\n")
     if name == "metar":
@@ -174,7 +176,9 @@ async def web(connection, request):
         if (KEY and query.get("key") != [KEY]) or not re.fullmatch(r"[A-Z0-9]{4}(?:,[A-Z0-9]{4}){0,49}", code):
             return connection.respond(403, "Not allowed\n")
         try:
-            return connection.respond(200, await asyncio.to_thread(fetch_metar, code))
+            response = connection.respond(200, await asyncio.to_thread(fetch_metar, code))
+            response.headers["Access-Control-Allow-Origin"] = "*"
+            return response
         except Exception:
             return connection.respond(502, "Weather service unavailable\n")
     if name not in ("radar.html", "scope.html") or not (HERE / name).is_file():
@@ -191,6 +195,7 @@ HOME = {"EGLC", "EGPH", "EICK", "EGGP"}
 RATINGS = {"S1": ({"DEL", "GND"}, True), "S2": ({"DEL", "GND"}, False),
            "S3": ({"DEL", "GND", "TWR"}, True), "C1": ({"DEL", "GND", "TWR", "APP", "DEP", "CTR", "CTL", "FSS"}, False)}
 CENTRES = {"LON", "SCO", "SHA", "EGTT", "EGPX", "EISN"}  # UK and Irish area control
+C1_AIRPORTS = {"KJFK"}
 ROLES_FILE = HERE / "roles.json"
 roles = dict(p.strip().split(":", 1) for p in os.environ.get("WATN_ROLES", "").split(",") if ":" in p)
 if ROLES_FILE.is_file():
@@ -286,10 +291,16 @@ def refusal(wid, callsign):
     positions, home_only = RATINGS.get(rating, RATINGS["S1"])
     parts = callsign.split("_")
     airport, position = parts[0], parts[-1]
+    if airport in C1_AIRPORTS:
+        if rating != "C1":
+            return "KJFK requires a C1 rating."
+        if len(parts) > 1 and position in positions:
+            return None
+        return f"Your rating is {rating}: you can open {', '.join(sorted(positions))} at KJFK."
     centre = position in ("CTR", "CTL", "FSS") and airport in CENTRES
     at_airport = airport in HOME if home_only else len(airport) == 4 or centre
     if airport[:2] not in ("EG", "EI") and not centre:
-        return "At the moment you can only control airports in the UK and Ireland."
+        return "You can control UK and Irish airports, or KJFK with a C1 rating."
     if len(parts) > 1 and position in positions and at_airport:
         return None
     where = ", ".join(sorted(HOME)) if home_only else "UK and Irish airports"

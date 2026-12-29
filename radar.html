@@ -46,11 +46,11 @@ aside{top:76px;left:10px;width:200px;max-height:45%;overflow:auto}
 @media(max-width:600px){#airportBoard{top:140px;bottom:auto;max-height:48%;width:min(310px,calc(100vw - 42px))}}
 </style>
 <div id="map"></div>
-<header class="panel"><b>WATN Radar</b><span id="status">Connecting…</span><input id="mine" placeholder="Your callsign" size="12"><button id="me">Find me</button></header>
+<header class="panel"><b>WATN Radar</b><span id="status">Connecting…</span><span id="positionStatus" role="status"></span><input id="mine" placeholder="Your callsign" size="12"><button id="me">Find me</button></header>
 <aside class="panel"><div class="online-counts" aria-label="Connected users">
   <div class="online-count">Controllers<strong id="controllerCount">0</strong></div>
   <div class="online-count">Pilots<strong id="pilotCount">0</strong></div>
-</div><label for="airportSearch"><b>Find UK airport</b></label>
+</div><label for="airportSearch"><b>Find airport</b></label>
 <input id="airportSearch" list="airportOptions" placeholder="ICAO or airport name" autocomplete="off">
 <datalist id="airportOptions"></datalist><button id="findAirport">Show airport</button>
 <br><br><b>ATC Online</b><div id="atc">Not connected</div><br><input id="search" placeholder="Search callsign"><div id="list"></div><div id="atis"></div></aside>
@@ -72,7 +72,8 @@ const ukAirports = {"EGAA":[54.6575,-6.21583,"Belfast International Airport"],"E
 let selectedAirport = null, airportFlights = [], boardKey = "";
 const airportLayer = L.layerGroup().addTo(map), airportMarkers = {};
 // OurAirports large airports and medium airports with scheduled service.
-const majorAirportCodes = new Set(("EGAA EGAC EGAE EGBB EGCC EGEC EGED EGFF EGGD EGGP EGGW EGHH EGHI EGHQ EGKK EGLC " +
+ukAirports.KJFK = [40.6413, -73.7781, "John F. Kennedy International Airport"];
+const majorAirportCodes = new Set(("KJFK EGAA EGAC EGAE EGBB EGCC EGEC EGED EGFF EGGD EGGP EGGW EGHH EGHI EGHQ EGKK EGLC " +
   "EGLL EGMC EGNJ EGNM EGNT EGNV EGNX EGPA EGPB EGPC EGPD EGPE EGPF EGPH EGPI EGPK EGPL EGPN EGPO EGPR EGPU EGSH EGSS EGTE").split(" "));
 map.attributionControl.addAttribution("Airports: <a href='https://ourairports.com/data/'>OurAirports</a>");
 const airportIcon = code => L.divIcon({className: "airport-code" + (code === selectedAirport ? " active" : ""),
@@ -164,8 +165,13 @@ function add(parent, tag, text) {
 function pick(a) {
   closeAirport();
   selected = a.callsign;
-  if (a.pos && a.pos.lat != null) map.setView([a.pos.lat, a.pos.lon], Math.max(map.getZoom(), 9));
+  if (hasPosition(a)) map.setView([a.pos.lat, a.pos.lon], Math.max(map.getZoom(), 9));
   show(pilots);
+}
+function hasPosition(a) {
+  const p = a.pos || {};
+  return p.lat != null && p.lon != null && Number.isFinite(p.lat) && Number.isFinite(p.lon)
+    && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180;
 }
 
 let following = true;
@@ -178,7 +184,8 @@ function findMe() {
   selected = myCall();
   show(pilots);
   const me = pilots.find(a => a.callsign === selected);
-  if (me && me.pos && me.pos.lat != null) map.setView([me.pos.lat, me.pos.lon], Math.max(map.getZoom(), 9));
+  if (me && hasPosition(me)) map.setView([me.pos.lat, me.pos.lon], Math.max(map.getZoom(), 9));
+  else if (me) $("positionStatus").textContent = selected + ": awaiting simulator position";
   else $("status").textContent = selected + " not seen yet";
 }
 $("me").onclick = findMe;
@@ -259,16 +266,18 @@ function aircraftSilhouette(type) {
 
 function show(list) {
   pilots = list;
+  const missing = list.filter(a => !hasPosition(a)).length;
+  $("positionStatus").textContent = missing ? `${missing} awaiting simulator position` : "";
   const seen = new Set(), want = $("search").value.toUpperCase();
   $("list").replaceChildren();
   $("card").style.display = "none";
   for (const a of list) {
     const p = a.pos || {}, plan = a.plan || {};
-    const has = p.lat != null && p.lon != null;
+    const has = hasPosition(a);
     const deg = Math.round((p.hdg || 0) * 180 / Math.PI + 360) % 360;
     const route = `${plan.departure || "?"} to ${plan.arrival || "?"}`;
     if (a.callsign.includes(want))
-      add($("list"), "div", `${a.callsign}  ${route}`).onclick = () => pick(a);
+      add($("list"), "div", `${a.callsign}  ${route}${has ? "" : " · Awaiting position"}`).onclick = () => pick(a);
     if (a.callsign === selected) {
       $("card").replaceChildren();
       $("card").style.display = "block";
@@ -276,7 +285,7 @@ function show(list) {
       for (const [k, v] of [["Aircraft", a.aircraft], ["SELCAL", a.selcal], ["Route", route],
           ["Altitude", has ? Math.round(p.alt || 0) + " ft" : null],
           ["Ground speed", has ? Math.round(p.gs || 0) + " kt" : null],
-          ["Heading", has ? deg + "\u00b0" : null], ["COM1", a.freqs[0]],
+          ["Heading", has ? deg + "\u00b0" : null], ["COM1", (a.freqs || [])[0]],
           ["Transponder", a.modec ? "Mode C" : "Standby"], ["Filed route", plan.route]]) {
         const row = add($("card"), "p", "");
         add(row, "span", k);
