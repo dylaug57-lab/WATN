@@ -1,5 +1,6 @@
 """WATN Pilot Client for Microsoft Flight Simulator (Windows)."""
-import json, os, re, queue, threading, time, webbrowser, datetime
+import json, os, re, queue, subprocess, sys, threading, time, uuid, webbrowser, datetime
+import array, io, wave
 import urllib.error, urllib.parse, urllib.request
 import tkinter as tk
 from ctypes.wintypes import DWORD
@@ -15,12 +16,54 @@ CFG = os.path.join(os.path.expanduser("~"), ".watn_pilot.json")
 BG, PANEL, FG, CYAN, YELLOW, TEAL = "#0f1720", "#18232f", "#e8eef4", "#4fd1c5", "#f6c453", "#0f766e"
 MUTED, GREEN, RED, BTN = "#8ba0b4", "#4ade80", "#dc2626", "#243445"
 UI, MONO = ("Segoe UI", 10), ("Consolas", 10)
+SERVER_URL = "wss://watn.onrender.com/?key=WATNRADAR1"
+WEBSITE_URL = "https://watnatc.netlify.app"
+
+
+class VolumeKnob(tk.Canvas):
+    """Receive volume control. Drag up/down, scroll, or use arrow keys."""
+    def __init__(self, parent, value, on_change):
+        super().__init__(parent, width=66, height=61, bg=PANEL, highlightthickness=0,
+                         takefocus=True, cursor="hand2")
+        self.value, self.on_change, self.start_y = value, on_change, 0
+        self.bind("<Button-1>", self.press)
+        self.bind("<B1-Motion>", self.drag)
+        self.bind("<MouseWheel>", lambda e: self.set_value(self.value + (5 if e.delta > 0 else -5)))
+        self.bind("<Up>", lambda e: self.set_value(self.value + 5))
+        self.bind("<Right>", lambda e: self.set_value(self.value + 5))
+        self.bind("<Down>", lambda e: self.set_value(self.value - 5))
+        self.bind("<Left>", lambda e: self.set_value(self.value - 5))
+        self.bind("<FocusIn>", lambda e: self.draw())
+        self.bind("<FocusOut>", lambda e: self.draw())
+        self.draw()
+
+    def press(self, event):
+        self.focus_set()
+        self.start_y, self.start_value = event.y, self.value
+
+    def drag(self, event):
+        self.set_value(self.start_value + (self.start_y - event.y) * 1.5)
+
+    def set_value(self, value):
+        self.value = max(0, min(100, round(value)))
+        self.draw()
+        self.on_change(self.value)
+
+    def draw(self):
+        import math
+        self.delete("all")
+        self.create_oval(12, 2, 54, 44, outline=CYAN if self.focus_get() == self else MUTED, width=1)
+        self.create_oval(16, 6, 50, 40, fill=BTN, outline=BG, width=2)
+        angle = math.radians(135 + 270 * self.value / 100)
+        self.create_line(33 + 7 * math.cos(angle), 23 + 7 * math.sin(angle),
+                         33 + 14 * math.cos(angle), 23 + 14 * math.sin(angle), fill=CYAN, width=3)
+        self.create_text(33, 53, text=f"VOL {self.value}%", fill=FG, font=("Segoe UI", 8))
 
 
 class App:
     def __init__(self, root):
         self.root, self.q, self.ws = root, queue.Queue(), None
-        self.cfg = {"server": "ws://localhost:8765", "website": "", "callsign": "N925RC",
+        self.cfg = {"server": SERVER_URL, "website": WEBSITE_URL, "volume": 100, "callsign": "N925RC",
                     "name": "", "plan": {},
                     "wid": "", "aircraft": "", "selcal": ""}
         try:
@@ -28,19 +71,30 @@ class App:
                 self.cfg.update(json.load(f))
         except (OSError, ValueError):
             pass
+        # Endpoints are controlled by the application even with an older settings file.
+        self.cfg.update(server=SERVER_URL, website=WEBSITE_URL)
+        try:
+            self.cfg["volume"] = max(0, min(100, int(self.cfg["volume"])))
+        except (TypeError, ValueError):
+            self.cfg["volume"] = 100
+        self.volume_save = None
         self.sim = {"com1": 122.800, "com2": 121.500}
-        self.sim_ok = False
+        self.sim_ok = self.reconnect = False
+        self.wanted = self.joined = False  # stay connected until Disconnect is pressed
+        self.retry, self.delay, self.session = None, 2, uuid.uuid4().hex
         self.tunes = queue.Queue()
         self.mode_c = False
         self.ident_until = 0
         self.traffic = self.voice = None
+        self.atis_items, self.atis_tree_key = {}, None
+        self.atis_key, self.atis_stop = None, threading.Event()
         self.capturing = False
         self.build()
         threading.Thread(target=self.sim_loop, daemon=True).start()
         self.start_traffic()
         self.start_voice()
         self.tick()
-        self.log("Set your server address in Settings, then press Connect.")
+        self.log("Complete your pilot details in Settings, then press Connect.")
 
     def button(self, parent, text, cmd, bg=BTN, side="left"):
         b = tk.Button(parent, text=text, command=cmd, bg=bg, fg=FG, font=UI, relief="flat", bd=0,
@@ -57,6 +111,11 @@ class App:
     def build(self):
         r = self.root
         r.title("WATN Pilot Client")
+        here = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+        try:
+            r.iconbitmap(default=os.path.join(here, "logo_ico.ico"))
+        except tk.TclError:
+            pass
         r.geometry("820x500")
         r.minsize(760, 420)
         r.configure(bg=BG)
@@ -79,9 +138,12 @@ class App:
         radios = tk.Frame(r, bg=BG)
         radios.pack(fill="x", padx=14, pady=10)
         self.l_com = []
-        for title in ("COM1  (you talk here)", "COM2  (listen only)"):
+        for index, title in enumerate(("COM1  (you talk here)", "COM2  (listen only)")):
             box = tk.Frame(radios, bg=PANEL, padx=14, pady=6)
             box.pack(side="left", fill="x", expand=True, padx=(0, 8))
+            if index == 0:
+                self.volume_knob = VolumeKnob(box, self.cfg["volume"], self.set_volume)
+                self.volume_knob.pack(side="right", padx=(6, 0))
             self.label(box, title, fg=MUTED, size=9, anchor="w")
             self.l_com.append(self.label(box, fg=CYAN, size=18, bold=True, anchor="w"))
 
@@ -97,11 +159,17 @@ class App:
         st.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=FG,
                      rowheight=24, borderwidth=0, font=UI)
         st.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
-        self.tree = ttk.Treeview(left, show="tree")
+        self.tree = ttk.Treeview(left, show="tree", height=5)
         self.tree.tag_configure("group", foreground=CYAN)
         self.tree.pack(fill="both", expand=True, pady=(4, 0))
         self.tree.bind("<Double-1>", self.pick_controller)
         self.tree.bind("<Button-3>", self.controller_menu)
+        self.label(left, "ATIS online", size=11, bold=True, anchor="w", pady=(10, 0))
+        self.label(left, "Double-click to tune COM1", fg=MUTED, size=9, anchor="w")
+        self.atis_tree = ttk.Treeview(left, show="tree", height=4)
+        self.atis_tree.pack(fill="both", expand=True, pady=(4, 0))
+        self.atis_tree.bind("<Double-1>", self.pick_atis)
+        self.atis_tree.bind("<Button-3>", self.atis_menu)
 
         right = tk.Frame(body, bg=BG)
         right.pack(side="left", fill="both", expand=True, padx=(10, 0))
@@ -117,6 +185,147 @@ class App:
         self.text.pack(fill="both", expand=True)
         for tag, color in (("server", YELLOW), ("private", "#f0abfc"), ("problem", "#f87171"), ("info", MUTED)):
             self.text.tag_configure(tag, foreground=color)
+
+    def set_atis_list(self, stations):
+        items = {}
+        for station in stations:
+            if not isinstance(station, dict):
+                continue
+            code = str(station.get("icao", "")).upper()
+            if not code or not station.get("text"):
+                continue
+            try:
+                freq = round(float(station.get("freq") or 0), 3)
+            except (TypeError, ValueError):
+                freq = 0
+            if not 118 <= freq < 137:
+                freq = 0
+            items[code] = dict(station, freq=freq)
+        self.atis_items = items
+        rows = tuple((code, items[code]["freq"], str(items[code].get("letter", "")))
+                     for code in sorted(items))
+        if rows == self.atis_tree_key:
+            return
+        selected = self.atis_tree.selection()
+        selected_code = self.atis_tree.item(selected[0], "values")[0] if selected else None
+        self.atis_tree.delete(*self.atis_tree.get_children())
+        for code, freq, letter in rows:
+            label = f"{code}  {freq:.3f}" if freq else f"{code}  No frequency"
+            if letter:
+                label += f"  {letter}"
+            item = self.atis_tree.insert("", "end", text=label, values=(code,))
+            if code == selected_code:
+                self.atis_tree.selection_set(item)
+        self.atis_tree_key = rows
+
+    def pick_atis(self, event):
+        item = self.atis_tree.identify_row(event.y)
+        values = self.atis_tree.item(item, "values") if item else ()
+        if values:
+            freq = self.atis_items.get(values[0], {}).get("freq", 0)
+            if freq:
+                self.tune(1, freq)
+
+    def atis_menu(self, event):
+        item = self.atis_tree.identify_row(event.y)
+        values = self.atis_tree.item(item, "values") if item else ()
+        if not values:
+            return
+        self.atis_tree.selection_set(item)
+        freq = self.atis_items.get(values[0], {}).get("freq", 0)
+        if not freq:
+            return
+        menu = tk.Menu(self.root, tearoff=0, bg=PANEL, fg=FG, activebackground=TEAL, font=UI)
+        for radio in (1, 2):
+            menu.add_command(label=f"Tune COM{radio} to {freq:.3f}",
+                             command=lambda r=radio: self.tune(r, freq))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def stop_atis_audio(self):
+        self.atis_stop.set()
+        self.atis_key = None
+
+    def update_atis_audio(self, com1, com2):
+        match = None
+        if self.ws:
+            for freq in (com1, com2):
+                for code, station in sorted(self.atis_items.items()):
+                    if station["freq"] and abs(station["freq"] - freq) < 0.0005:
+                        match = (code, station["freq"], str(station["text"]))
+                        break
+                if match:
+                    break
+        if match == self.atis_key:
+            return
+        self.stop_atis_audio()
+        if match:
+            self.atis_key = match
+            self.atis_stop = threading.Event()
+            threading.Thread(target=self.play_atis, args=(match[2], self.atis_stop), daemon=True).start()
+
+    def play_atis(self, text, stop):
+        """Render with Windows speech and play through the selected output device."""
+        script = (
+            "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Speech; "
+            "[Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false); "
+            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Rate = -1; "
+            "$m = New-Object System.IO.MemoryStream; $s.SetOutputToWaveStream($m); "
+            "$s.Speak([Console]::In.ReadToEnd()); $s.SetOutputToNull(); $s.Dispose(); "
+            "$b = $m.ToArray(); $o = [Console]::OpenStandardOutput(); "
+            "$o.Write($b, 0, $b.Length); $o.Flush()"
+        )
+        try:
+            with subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  creationflags=0x08000000) as process:
+                data = text.encode("utf-8")
+                while True:
+                    try:
+                        raw, error = process.communicate(input=data, timeout=0.2)
+                        break
+                    except subprocess.TimeoutExpired:
+                        data = None
+                        if stop.is_set():
+                            process.kill()
+                            process.communicate()
+                            return
+                if process.returncode:
+                    raise RuntimeError(error.decode("utf-8", "replace").strip() or "Speech synthesis failed")
+            if stop.is_set():
+                return
+            if not raw:
+                raise RuntimeError("Windows speech produced no audio. Check that a desktop speech voice is installed.")
+            import sounddevice as sd
+            device = None
+            if self.voice:
+                try:
+                    device = self.vm.devices("output").get(self.cfg.get("speaker", ""))
+                except Exception:
+                    pass
+            with wave.open(io.BytesIO(raw), "rb") as audio:
+                if audio.getsampwidth() != 2:
+                    raise RuntimeError("Unsupported speech audio format")
+                with sd.RawOutputStream(samplerate=audio.getframerate(), channels=audio.getnchannels(),
+                                        dtype="int16", device=device) as stream:
+                    while not stop.is_set():
+                        audio.rewind()
+                        while not stop.is_set():
+                            chunk = audio.readframes(1024)
+                            if not chunk:
+                                break
+                            samples = array.array("h", chunk)
+                            volume = self.cfg["volume"] / 100
+                            if volume != 1:
+                                for i in range(len(samples)):
+                                    samples[i] = int(samples[i] * volume)
+                            stream.write(samples.tobytes())
+                        stop.wait(3)
+        except Exception as exc:
+            if not stop.is_set():
+                self.q.put(("log", f"Could not play ATIS: {exc!r}"))
 
     def controller_menu(self, event):
         item = self.tree.identify_row(event.y)
@@ -156,9 +365,22 @@ class App:
         try:
             import voice
             self.vm = voice
-            self.voice = voice.Voice(self.send_audio, self.cfg.get("mic", ""), self.cfg.get("speaker", ""))
+            self.voice = voice.Voice(self.send_audio, self.cfg.get("mic", ""), self.cfg.get("speaker", ""),
+                                     volume=self.cfg["volume"] / 100)
         except Exception as e:
             self.log(f"Voice is off: {e}")
+
+    def set_volume(self, value):
+        self.cfg["volume"] = value
+        if self.voice:
+            self.voice.volume = value / 100
+        if self.volume_save is not None:
+            self.root.after_cancel(self.volume_save)
+        self.volume_save = self.root.after(400, self.save_volume)
+
+    def save_volume(self):
+        self.volume_save = None
+        self.save()
 
     def send_audio(self, data):
         try:
@@ -188,7 +410,7 @@ class App:
                 names = {"lat": "PLANE_LATITUDE", "lon": "PLANE_LONGITUDE", "alt": "PLANE_ALTITUDE",
                          "gs": "GROUND_VELOCITY", "hdg": "PLANE_HEADING_DEGREES_TRUE",
                          "pitch": "PLANE_PITCH_DEGREES", "bank": "PLANE_BANK_DEGREES", "ground": "SIM_ON_GROUND",
-                         "com1": "COM_ACTIVE_FREQUENCY:1", "com2": "COM_ACTIVE_FREQUENCY:2"}
+                         "com1": "COM_ACTIVE_FREQUENCY:1", "sqk": "TRANSPONDER_CODE:1", "com2": "COM_ACTIVE_FREQUENCY:2"}
                 events = {n: sm.map_to_sim_event(f"COM{'' if n == 1 else n}_RADIO_SET_HZ".encode())
                           for n in (1, 2)}
                 while True:
@@ -214,7 +436,7 @@ class App:
     def net_loop(self):
         try:
             with connect(self.cfg["server"], open_timeout=8) as ws:
-                ws.send(json.dumps({"type": "hello", "role": "pilot",
+                ws.send(json.dumps({"type": "hello", "role": "pilot", "session": self.session,
                                     "callsign": self.cfg["callsign"], "name": self.cfg["name"],
                                     "plan": self.cfg["plan"],
                                     "aircraft": self.cfg["aircraft"], "selcal": self.cfg["selcal"], "airline": self.cfg.get("airline", "")}))
@@ -226,8 +448,8 @@ class App:
                             self.q.put(("log", f"Receiving {who}"))
                     else:
                         self.q.put(("net", json.loads(raw)))
-        except Exception as e:
-            self.q.put(("log", f"Connection error: {e}"))
+        except Exception:
+            self.q.put(("log", "Connection failed. Check your internet connection and try again."))
         self.q.put(("closed", None))
 
     def send(self, data):
@@ -240,6 +462,7 @@ class App:
         return False
 
     def tick(self):
+        self.root.after(50, self.tick)  # first, so one error can't freeze the app
         while not self.q.empty():
             kind, data = self.q.get()
             if kind == "sim":
@@ -255,11 +478,21 @@ class App:
                 self.log("Connected to WATN.")
             elif kind == "closed":
                 self.ws = None
+                self.stop_atis_audio()
+                self.set_atis_list([])
                 if self.traffic:
                     self.traffic.latest = []
                 self.b_conn.config(text="Connect", state="normal")
                 self.tree.delete(*self.tree.get_children())
                 self.log("Disconnected.")
+                if self.reconnect:
+                    self.reconnect = False
+                    self.toggle_connect()
+                elif self.wanted and self.joined:
+                    self.log(f"Reconnecting in {self.delay} seconds...")
+                    self.b_conn.config(text="Disconnect")
+                    self.retry = self.root.after(self.delay * 1000, self.reopen)
+                    self.delay = min(self.delay * 2, 30)
             elif kind == "log":
                 self.log(data)
             elif kind == "plan":
@@ -283,6 +516,7 @@ class App:
                 self.l_call.config(fg="#ff4040" if on else FG,
                                    text=self.cfg["callsign"] + (" TX" if on else ""))
         com1, com2 = round(self.sim["com1"], 3), round(self.sim["com2"], 3)
+        self.update_atis_audio(com1, com2)
         for widget, freq in zip(self.l_com, (com1, com2)):
             widget.config(text=f"{freq:.3f}")
         self.l_net.config(text="\u25cf Server connected" if self.ws else "\u25cf Server offline",
@@ -294,14 +528,15 @@ class App:
                                 "Type below and press Enter to text.")
         if time.time() - getattr(self, "last_pos", 0) >= 0.25:
             self.last_pos = time.time()
-            pos = {k: self.sim[k] for k in ("lat", "lon", "alt", "gs", "hdg", "pitch", "bank", "ground") if k in self.sim}
+            pos = {k: self.sim[k] for k in ("lat", "lon", "alt", "gs", "hdg", "pitch", "bank", "ground", "sqk") if k in self.sim}
             self.send({"type": "position", "freqs": [com1, com2], "pos": pos,
                        "modec": self.mode_c, "ident": time.time() < self.ident_until})
-        self.root.after(50, self.tick)
 
     def on_net(self, m):
-        if m["type"] == "traffic" and self.traffic:
-            self.traffic.latest = [a for a in m["list"] if a["callsign"] != self.cfg["callsign"]]
+        if m["type"] == "traffic":
+            if self.traffic:
+                self.traffic.latest = [a for a in m["list"] if a["callsign"] != self.cfg["callsign"]]
+            self.set_atis_list(m.get("atis", []))
         elif m["type"] == "controllers":
             self.tree.delete(*self.tree.get_children())
             groups = {}
@@ -311,12 +546,16 @@ class App:
                     groups[g] = self.tree.insert("", "end", text=g, open=True, tags="group")
                 self.tree.insert(groups[g], "end", text=f"{c['callsign']} - {c['freq']:.3f}",
                                  values=(c["callsign"], c["freq"]))
+        elif m["type"] == "atis":
+            self.log(f"SERVER: ATIS: {m['text']}")
         elif m["type"] == "chat":
             where = "PRIVATE" if m.get("to") else f"{m['freq']:.3f}"
             self.log(f"{m['from']} ({where}): {m['text']}")
             self.root.bell()
         elif m["type"] == "server":
             self.log(f"SERVER: {m['text']}")
+            if m["text"].startswith("Welcome"):
+                self.joined, self.delay = True, 2
 
     def send_chat(self, _=None):
         s = self.entry.get().strip()
@@ -347,14 +586,24 @@ class App:
             self.entry.insert(0, f".msg {values[0]} ")
             self.entry.focus()
 
+    def reopen(self):
+        self.retry = None
+        self.b_conn.config(state="disabled")
+        threading.Thread(target=self.net_loop, daemon=True).start()
+
     def toggle_connect(self):
-        if self.ws:
+        if self.retry:  # cancel a pending reconnect
+            self.root.after_cancel(self.retry)
+            self.retry, self.wanted = None, False
+            self.b_conn.config(text="Connect")
+        elif self.ws:
+            self.wanted = False
             self.ws.close()
         elif self.missing():
             self.settings()
         else:
-            self.b_conn.config(state="disabled")
-            threading.Thread(target=self.net_loop, daemon=True).start()
+            self.wanted, self.joined, self.delay = True, False, 2
+            self.reopen()
 
     def toggle_modec(self):
         self.mode_c = not self.mode_c
@@ -408,7 +657,7 @@ class App:
         url = self.cfg["website"].rstrip("/")
         wid = self.cfg.get("wid", "")
         if not url or not wid:
-            self.log("Enter your website URL and WID in Settings.")
+            self.log("Enter your WID in Settings.")
             return
         self.log("Getting your flight plan...")
 
@@ -441,16 +690,12 @@ class App:
         return not all(self.cfg.get(k) for k in ("callsign", "aircraft", "selcal"))
 
     def settings(self):
-        if self.ws:
-            messagebox.showinfo("Settings", "Disconnect before changing settings.")
-            return
         win = tk.Toplevel(self.root, bg=BG)
         win.title("Settings")
         win.grab_set()
         fields = (("simbrief", "SimBrief Pilot ID"), ("wid", "WATN ID (WID)"), ("callsign", "Callsign *"), ("aircraft", "Aircraft type *"),
                   ("selcal", "SELCAL * (AB-CD)"), ("name", "Your name"),
-                  ("airline", "Airline code, e.g. EZY"), ("fsltl", "FSLTL folder"),
-                  ("website", "Website URL"), ("server", "Server address"))
+                  ("airline", "Airline code, e.g. EZY"), ("fsltl", "FSLTL folder"))
         boxes = {}
         for i, (key, label) in enumerate(fields):
             tk.Label(win, text=label, bg=BG, fg=FG).grid(row=i, column=0, sticky="w", padx=8, pady=3)
@@ -517,6 +762,8 @@ class App:
                 self.cfg["plan"] = {}
             self.capturing = False
             v.update({k: c.get() for k, c in combos.items()}, ptt=chosen[0])
+            sent = ("callsign", "aircraft", "selcal", "name", "airline")  # sent on connect
+            changed = any(v[k] != self.cfg.get(k, "") for k in sent)
             self.cfg.update(v)
             self.l_call.config(text=v["callsign"])
             self.save()
@@ -524,10 +771,18 @@ class App:
             self.start_traffic()
             self.start_voice()
             self.fetch_plan()
+            if self.ws and changed:
+                self.log("Reconnecting with your new settings...")
+                self.reconnect = True
+                self.ws.close()
 
         tk.Button(win, text="Save", command=ok).grid(row=row, column=1, sticky="e", padx=8, pady=8)
 
     def close(self):
+        self.stop_atis_audio()
+        if self.volume_save is not None:
+            self.root.after_cancel(self.volume_save)
+            self.save_volume()
         if self.ws:
             self.ws.close()
         self.root.destroy()
