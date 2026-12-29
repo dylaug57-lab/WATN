@@ -73,7 +73,19 @@ let selectedAirport = null, airportFlights = [], boardKey = "";
 const airportLayer = L.layerGroup().addTo(map), airportMarkers = {};
 // OurAirports large airports and medium airports with scheduled service.
 ukAirports.KJFK = [40.6413, -73.7781, "John F. Kennedy International Airport"];
-const majorAirportCodes = new Set(("KJFK EGAA EGAC EGAE EGBB EGCC EGEC EGED EGFF EGGD EGGP EGGW EGHH EGHI EGHQ EGKK EGLC " +
+// Irish large and medium airports, including regional airports.
+Object.assign(ukAirports, {
+  EIDW: [53.42871, -6.26212, "Dublin Airport"],
+  EICK: [51.84130, -8.49111, "Cork International Airport"],
+  EINN: [52.70200, -8.92482, "Shannon Airport"],
+  EIKN: [53.91044, -8.81700, "Ireland West Airport Knock"],
+  EIKY: [52.18090, -9.52378, "Kerry Airport"],
+  EIDL: [55.04420, -8.34100, "Donegal Airport"],
+  EISG: [54.28020, -8.59921, "Sligo Airport"],
+  EIWF: [52.18720, -7.08696, "Waterford Airport"],
+  EIWT: [53.35162, -6.49036, "Weston Airport"]
+});
+const majorAirportCodes = new Set(("KJFK EIDW EICK EINN EIKN EIKY EIDL EISG EIWF EIWT EGAA EGAC EGAE EGBB EGCC EGEC EGED EGFF EGGD EGGP EGGW EGHH EGHI EGHQ EGKK EGLC " +
   "EGLL EGMC EGNJ EGNM EGNT EGNV EGNX EGPA EGPB EGPC EGPD EGPE EGPF EGPH EGPI EGPK EGPL EGPN EGPO EGPR EGPU EGSH EGSS EGTE").split(" "));
 map.attributionControl.addAttribution("Airports: <a href='https://ourairports.com/data/'>OurAirports</a>");
 const airportIcon = code => L.divIcon({className: "airport-code" + (code === selectedAirport ? " active" : ""),
