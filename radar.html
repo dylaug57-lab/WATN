@@ -834,9 +834,11 @@ function facilityBadge(c) {
   return {letter, style, title: c.facility || suffix};
 }
 
-function atcClick(layer, controllers, airportCode = null) {
-  layer.on("mouseover", e => showControllerInfo(controllers[0], e));
-  layer.on("mouseout", hideControllerInfo);
+function atcClick(layer, controllers, airportCode = null, hoverInfo = true) {
+  if (hoverInfo) {
+    layer.on("mouseover", e => showControllerInfo(controllers[0], e));
+    layer.on("mouseout", hideControllerInfo);
+  }
   layer.on("click", e => {
     const controller = controllers[0];
     const code = airportCode || controller.callsign.split("_")[0];
@@ -853,13 +855,13 @@ async function drawApproach(code, controllers, key) {
     const circle = L.circle(spot, {radius: 55560, color: "#ff5c40", weight: 2, fill: false}).addTo(atcLayer);
     approachCircles.add(circle);
     scheduleAirportOverlapCheck();
-    atcClick(circle, controllers, code);
+    atcClick(circle, controllers, code, false);
     const label = document.createElement("span");
     label.textContent = controllers.map(c => c.callsign).join(" / ");
     const marker = L.marker([circle.getBounds().getNorth(), spot[1]], {
       icon: L.divIcon({className: "approach-name", html: label, iconSize: [0, 0]}), zIndexOffset: 900
     }).addTo(atcLayer);
-    atcClick(marker, controllers, code);
+    atcClick(marker, controllers, code, false);
   } catch (e) {}
 }
 
