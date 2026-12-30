@@ -171,6 +171,7 @@
   ptt.addEventListener("keyup", talkEnd);
   window.WATNBridge = {
     connectController, disconnect,
+    setInfo(lines) { if (station) send({type:"controller_info", lines}); },
     publish(text) { published = text || ""; if (station) send({type:"atis", text:published, freq:frequency}); },
     traffic(url) {
       if (url.searchParams.has("airport")) {
@@ -40432,6 +40433,9 @@ function ScopeHome() {
     const selectedSmr = stationAirport && display === `SMR:${stationAirport.icao}` ? stationAirport : undefined;
     const frequency = positions[position] || customFrequency;
     const activeFrequency = monitorOptions.frequencies[connectedStation]?.active || positions[connectedStation] || customFrequency;
+    (0,react.useEffect)(() => {
+        if (connected) window.WATNBridge.setInfo([info1, info2, info3]);
+    }, [connected, connectedStation, info1, info2, info3]);
     const publishAtis = (0,react.useCallback)(text => {
         setAtisText(text);
         window.WATNBridge.publish(text);

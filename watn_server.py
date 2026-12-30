@@ -167,7 +167,7 @@ def published_atis():
 def roster():
     return json.dumps({"type": "controllers", "atis_owners": {
         airport: c["callsign"] for airport, c in atis_stations().items()}, "list": [
-        {k: c.get(k) for k in ("callsign", "freq", "facility", "name", "rating", "since")}
+        {k: c.get(k) for k in ("callsign", "freq", "facility", "name", "rating", "since", "info")}
         for c in clients.values() if c["role"] == "atc"]})
 
 
@@ -442,6 +442,13 @@ async def handler(ws):
                                               "status": status, "data": data}))
                 elif m["type"] == "intercom" and me["role"] == "atc":
                     me["intercom"] = bool(m.get("on"))
+                elif m["type"] == "controller_info" and me["role"] == "atc":
+                    lines = m.get("lines", [])
+                    if isinstance(lines, list):
+                        info = [str(line).strip()[:160] for line in lines[:3]]
+                        if info != me.get("info", []):
+                            me["info"] = info
+                            broadcast(clients, roster())
                 elif m["type"] == "atis" and me["role"] == "atc":
                     me.update(atis=str(m["text"])[:800], atis_freq=round(float(m["freq"]), 3))
                 elif m["type"] == "atis_batch" and me["role"] == "atc" and me.get("facility") == "Center":

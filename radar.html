@@ -540,6 +540,7 @@ connectRadar();
 .controller-feedback a{color:#69a9ff;text-decoration:underline}
 .controller-time{text-align:right;border-top:1px solid #383838;margin-top:8px;padding-top:6px;color:#ccc;font-size:12px}
 .controller-time b{background:#333;color:white;border-radius:3px;padding:2px 5px;font-variant-numeric:tabular-nums}
+.controller-info-line{white-space:pre-wrap;overflow-wrap:anywhere;color:#e8eef4;margin:5px 0;font-size:13px}
 .leaflet-tooltip.atc-hover{background:#0d2427;color:#e8f4f4;border:1px solid #397075;
   box-shadow:0 3px 12px #0008;white-space:normal;max-width:320px;padding:8px 10px}
 .atc-hover h3{color:#5eead4;font-size:14px;margin:0 0 4px}
@@ -689,6 +690,9 @@ function controllerCard(c, code) {
   add(meta, "span", c.name || "Controller");
   if (c.rating) add(meta, "span", c.rating).className = "controller-rating";
   add(box, "div", `${airport} ${role} [${code}]`).className = "controller-description";
+  for (const line of Array.isArray(c.info) ? c.info : []) {
+    if (String(line).trim()) add(box, "div", String(line)).className = "controller-info-line";
+  }
   cardFooter(box, c.since);
   return box;
 }
@@ -803,6 +807,13 @@ function facilityBadge(c) {
 }
 
 function atcClick(layer, controllers, airportCode = null) {
+  layer.on("mouseover", e => {
+    const controller = controllers[0];
+    if (Array.isArray(controller.info) && controller.info.some(line => String(line).trim())) {
+      showRadarHover(controllerCard(controller, airportCode || controller.callsign.split("_")[0]), e, layer);
+    }
+  });
+  layer.on("mouseout", scheduleRadarHoverClose);
   layer.on("click", e => {
     const controller = controllers[0];
     const code = airportCode || controller.callsign.split("_")[0];
@@ -874,6 +885,11 @@ async function drawAtc() {
         pill.setAttribute("aria-label", c.callsign + " " + badge.title);
         pill.setAttribute("role", "button");
         pill.tabIndex = 0;
+        pill.addEventListener("mouseenter", e => {
+          if (Array.isArray(c.info) && c.info.some(line => String(line).trim()))
+            showRadarHover(controllerCard(c, code), e, pill);
+        });
+        pill.addEventListener("mouseleave", scheduleRadarHoverClose);
         pill.addEventListener("click", e => {
           e.stopPropagation();
           openAirport(code);
