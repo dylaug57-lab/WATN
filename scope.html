@@ -40517,4 +40517,75 @@ function Home() {
 })();
 
 /******/ })()
-;</script></body></html>
+;</script><script>
+(() => {
+  const endpoint = "wss://watn.onrender.com/?key=WATNRADAR1";
+  let clicks = 0, timer = null, replaying = false, pending = null;
+  const dialog = document.createElement("dialog");
+  dialog.style.cssText = "background:#14231b;color:#e8f1eb;border:1px solid #526b59;border-radius:10px;padding:20px;width:min(380px,92vw);font:14px Tahoma,Arial;z-index:100001";
+  dialog.innerHTML = `<form method="dialog" style="display:grid;gap:10px">
+    <strong style="font-size:19px">WATN Admin</strong>
+    <label>Controller WID<input name="wid" required inputmode="numeric" pattern="[0-9]{1,12}" autocomplete="off"></label>
+    <label>Rating<select name="rating"><option>S1</option><option>S2</option><option>S3</option><option>C1</option></select></label>
+    <label>Admin password<input name="password" type="password" required autocomplete="current-password"></label>
+    <div role="status" class="admin-result"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="admin-close">Close</button><button type="submit">Save rating</button></div>
+  </form>`;
+  for (const field of dialog.querySelectorAll("input,select")) {
+    field.style.cssText = "display:block;width:100%;margin-top:4px;padding:7px;background:#0b1510;color:#fff;border:1px solid #526b59;border-radius:4px";
+  }
+  document.body.append(dialog);
+  const form = dialog.querySelector("form"), result = dialog.querySelector(".admin-result");
+  const submit = form.querySelector('[type="submit"]');
+  dialog.querySelector(".admin-close").onclick = () => dialog.close();
+  dialog.addEventListener("close", () => {
+    form.elements.password.value = "";
+    if (pending) { pending.close(); pending = null; }
+    submit.disabled = false;
+  });
+  form.addEventListener("submit", e => {
+    e.preventDefault();
+    if (pending) return;
+    const wid = form.elements.wid.value.trim(), role = form.elements.rating.value;
+    const password = form.elements.password.value;
+    if (!/^\d{1,12}$/.test(wid)) { result.textContent = "Enter a numeric WID."; return; }
+    submit.disabled = true; result.textContent = "Saving…";
+    const ws = new WebSocket(endpoint); pending = ws;
+    const timeout = setTimeout(() => { result.textContent = "Server request timed out."; ws.close(); }, 30000);
+    ws.onopen = () => ws.send(JSON.stringify({type:"assign", wid, role, password}));
+    ws.onmessage = e => {
+      const m = JSON.parse(e.data);
+      if (m.type === "server") {
+        result.textContent = m.text;
+        form.elements.password.value = "";
+        ws.close();
+      }
+    };
+    ws.onclose = () => {
+      clearTimeout(timeout);
+      if (pending === ws) { pending = null; submit.disabled = false; }
+      if (result.textContent === "Saving…") result.textContent = "Could not reach the WATN server.";
+    };
+  });
+  document.addEventListener("click", e => {
+    const button = e.target.closest?.("button.connectTool");
+    if (!button || replaying || dialog.open) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    clearTimeout(timer);
+    clicks++;
+    if (clicks >= 5) {
+      clicks = 0; result.textContent = ""; form.elements.password.value = "";
+      dialog.showModal(); form.elements.wid.focus(); return;
+    }
+    timer = setTimeout(() => {
+      clicks = 0;
+      if (button.isConnected) {
+        replaying = true;
+        try { button.click(); } finally { replaying = false; }
+      }
+    }, 700);
+  }, true);
+})();
+
+</script>
+</body></html>
