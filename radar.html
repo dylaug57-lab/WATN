@@ -541,6 +541,10 @@ connectRadar();
 .controller-time{text-align:right;border-top:1px solid #383838;margin-top:8px;padding-top:6px;color:#ccc;font-size:12px}
 .controller-time b{background:#333;color:white;border-radius:3px;padding:2px 5px;font-variant-numeric:tabular-nums}
 .controller-info-line{white-space:pre-wrap;overflow-wrap:anywhere;color:#e8eef4;margin:5px 0;font-size:13px}
+.controller-info-preview{position:fixed;z-index:3100;pointer-events:none;max-width:min(360px,calc(100vw - 20px));
+  background:#102629;color:#e8eef4;border:1px solid #397075;border-radius:6px;padding:9px 12px;
+  box-shadow:0 4px 16px #0009;font:13px/1.4 "Segoe UI",sans-serif;white-space:pre-wrap;overflow-wrap:anywhere}
+.controller-info-preview strong{display:block;color:#5eead4;margin-bottom:4px}
 .leaflet-tooltip.atc-hover{background:#0d2427;color:#e8f4f4;border:1px solid #397075;
   box-shadow:0 3px 12px #0008;white-space:normal;max-width:320px;padding:8px 10px}
 .atc-hover h3{color:#5eead4;font-size:14px;margin:0 0 4px}
@@ -663,6 +667,30 @@ function showPinnedCard(content, event, owner) {
 function showControllerOnClick(controller, code, event, owner) {
   showPinnedCard(controllerCard(controller, code), event, owner);
 }
+let infoPreview = null;
+function hideControllerInfo() {
+  if (infoPreview) { infoPreview.remove(); infoPreview = null; }
+}
+function showControllerInfo(controller, event, element = null) {
+  hideControllerInfo();
+  const lines = (Array.isArray(controller.info) ? controller.info : [])
+    .filter(line => typeof line === "string" && line.trim());
+  if (!lines.length) return;
+  const point = event && (event.originalEvent || event);
+  const rect = element && element.getBoundingClientRect();
+  const x = point && Number.isFinite(point.clientX) ? point.clientX : rect ? rect.left : 8;
+  const y = point && Number.isFinite(point.clientY) ? point.clientY : rect ? rect.bottom : 8;
+  infoPreview = document.createElement("div");
+  infoPreview.className = "controller-info-preview";
+  infoPreview.setAttribute("role", "tooltip");
+  add(infoPreview, "strong", controller.callsign);
+  for (const line of lines) add(infoPreview, "div", line);
+  document.body.append(infoPreview);
+  infoPreview.style.left = Math.max(8, Math.min(x + 12, innerWidth - infoPreview.offsetWidth - 8)) + "px";
+  infoPreview.style.top = Math.max(8, Math.min(y + 12, innerHeight - infoPreview.offsetHeight - 8)) + "px";
+}
+map.on("movestart", hideControllerInfo);
+document.addEventListener("keydown", e => { if (e.key === "Escape") hideControllerInfo(); });
 document.addEventListener("click", e => {
   if (controllerCardPinned && (!radarHoverCard || !radarHoverCard.contains(e.target))) hideRadarHover();
 }, true);
@@ -807,13 +835,8 @@ function facilityBadge(c) {
 }
 
 function atcClick(layer, controllers, airportCode = null) {
-  layer.on("mouseover", e => {
-    const controller = controllers[0];
-    if (Array.isArray(controller.info) && controller.info.some(line => String(line).trim())) {
-      showRadarHover(controllerCard(controller, airportCode || controller.callsign.split("_")[0]), e, layer);
-    }
-  });
-  layer.on("mouseout", scheduleRadarHoverClose);
+  layer.on("mouseover", e => showControllerInfo(controllers[0], e));
+  layer.on("mouseout", hideControllerInfo);
   layer.on("click", e => {
     const controller = controllers[0];
     const code = airportCode || controller.callsign.split("_")[0];
@@ -842,6 +865,7 @@ async function drawApproach(code, controllers, key) {
 
 async function drawAtc() {
   const key = rosterKey;
+  hideControllerInfo();
   hideRadarHover();
   atcLayer.clearLayers();
   approachCircles.clear();
@@ -885,11 +909,10 @@ async function drawAtc() {
         pill.setAttribute("aria-label", c.callsign + " " + badge.title);
         pill.setAttribute("role", "button");
         pill.tabIndex = 0;
-        pill.addEventListener("mouseenter", e => {
-          if (Array.isArray(c.info) && c.info.some(line => String(line).trim()))
-            showRadarHover(controllerCard(c, code), e, pill);
-        });
-        pill.addEventListener("mouseleave", scheduleRadarHoverClose);
+        pill.addEventListener("mouseenter", e => showControllerInfo(c, e, pill));
+        pill.addEventListener("mouseleave", hideControllerInfo);
+        pill.addEventListener("focus", () => showControllerInfo(c, null, pill));
+        pill.addEventListener("blur", hideControllerInfo);
         pill.addEventListener("click", e => {
           e.stopPropagation();
           openAirport(code);
