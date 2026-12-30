@@ -4,6 +4,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, quote
 from websockets.asyncio.server import serve, broadcast
 from websockets.exceptions import ConnectionClosed
+from scope_coordination import coordinate, remove_station
 
 sys.stdout.reconfigure(line_buffering=True)  # show messages in the host's log at once
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -434,6 +435,11 @@ async def handler(ws):
                                    if c["role"] == "pilot" and c["callsign"] == target_call), None)
                     await ws.send(json.dumps({"type": "track", "callsign": target_call,
                                               "segments": target.get("_track", []) if target else []}))
+                elif m["type"] == "coord_request" and me["role"] == "atc":
+                    status, data = coordinate(me, clients, m.get("path"), m.get("method"),
+                                              m.get("query") or {}, m.get("body"))
+                    await ws.send(json.dumps({"type": "coord_response", "id": str(m.get("id", ""))[:100],
+                                              "status": status, "data": data}))
                 elif m["type"] == "intercom" and me["role"] == "atc":
                     me["intercom"] = bool(m.get("on"))
                 elif m["type"] == "atis" and me["role"] == "atc":
@@ -502,6 +508,7 @@ async def handler(ws):
                 save_flightboard()
             broadcast(clients, roster())
             if gone["role"] == "atc":
+                remove_station(gone["callsign"])
                 await save_hours()
 
 
