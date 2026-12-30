@@ -911,10 +911,6 @@ async function drawAtc() {
         pill.setAttribute("aria-label", c.callsign + " " + badge.title);
         pill.setAttribute("role", "button");
         pill.tabIndex = 0;
-        pill.addEventListener("mouseenter", e => showControllerInfo(c, e, pill));
-        pill.addEventListener("mouseleave", hideControllerInfo);
-        pill.addEventListener("focus", () => showControllerInfo(c, null, pill));
-        pill.addEventListener("blur", hideControllerInfo);
         pill.addEventListener("click", e => {
           e.stopPropagation();
           openAirport(code);
