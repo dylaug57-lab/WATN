@@ -342,7 +342,7 @@ window.WATNAudio = (() => {
       }
       return {flights:[...byCall.values()]};
     },
-    setInfo(lines) { if (station) send({type:"controller_info", lines:lines.flatMap(s => s.split(/\r?\n/)).map(s => s.trim()).filter(Boolean).slice(0, 3)}); },
+    setInfo(lines) { if (station) send({type:"controller_info", lines:lines.slice(0, 3).map(s => s.trim().slice(0, 160)).filter(Boolean)}); },
     tune(value) { const f = Number(value); if (station && f >= 118 && f <= 136.995) { frequency = f; send({type:"position", freqs:[f]}); } },
     publishCenter(airports) { if (station) send({type:"atis_batch", airports}); },
     publish(text) { published = text === "ATIS inactive" ? "" : text || ""; if (station) send({type:"atis", text:published, freq:frequency}); },
@@ -40803,10 +40803,13 @@ function ScopeHome() {
         return () => window.removeEventListener("watn-connection-lost", lost);
     }, []);
     (0,react.useEffect)(() => {
+        if (connected) window.WATNBridge.tune(activeFrequency);
+    }, [connected, connectedStation, activeFrequency]);
+    (0,react.useEffect)(() => {
         if (!connected) return;
-        window.WATNBridge.tune(activeFrequency);
-        window.WATNBridge.setInfo([info1, info2, info3]);
-    }, [connected, connectedStation, activeFrequency, info1, info2, info3]);
+        const timer = window.setTimeout(() => window.WATNBridge.setInfo([info1, info2, info3]), 250);
+        return () => window.clearTimeout(timer);
+    }, [connected, connectedStation, info1, info2, info3]);
     async function connect() {
         if (!position || !vid.trim()) return;
         try {
